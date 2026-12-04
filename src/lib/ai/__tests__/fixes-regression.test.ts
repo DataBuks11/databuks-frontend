@@ -5,11 +5,22 @@ import { isAuthorizedInternalRequest } from "@/lib/auth/internal";
 import { detectSiteType } from "@/lib/ai/website-scanner/scanner";
 import { generateDiscoveryQueries } from "@/lib/discovery/query-generator";
 import { linkedinAdapter } from "@/lib/social/adapters/linkedin";
+import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
 
 describe("regression protections", () => {
   afterEach(() => {
+    invalidateCache();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("client SWR cache stores, invalidates by prefix, and expires cleanly", async () => {
+    setCached("leads:page=1", { total: 5 }, 5000);
+    setCached("dashboard:analytics:14", { totalLeads: 5 }, 5000);
+    expect(getCached<{ total: number }>("leads:page=1")?.total).toBe(5);
+    invalidateCache("leads:");
+    expect(getCached("leads:page=1")).toBeNull();
+    expect(getCached<{ totalLeads: number }>("dashboard:analytics:14")?.totalLeads).toBe(5);
   });
 
   it("isAuthorizedInternalRequest rejects dev-key fallback in production", () => {

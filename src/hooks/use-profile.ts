@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 interface Profile {
   email: string | null;
@@ -13,9 +14,12 @@ interface Profile {
   created_at: string | null;
 }
 
+const PROFILE_CACHE_KEY = "workspace:profile";
+
 export function useProfile() {
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cached = getCached<Profile>(PROFILE_CACHE_KEY);
+  const [profile, setProfile] = useState<Profile | null>(cached);
+  const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -24,12 +28,19 @@ export function useProfile() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setLoading(true);
+    const hit = getCached<Profile>(PROFILE_CACHE_KEY);
+    if (hit) {
+      setProfile(hit);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await fetch("/api/profile", { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch profile");
+      setCached(PROFILE_CACHE_KEY, json, 120_000);
       setProfile(json);
     } catch (err: any) {
       if (err.name !== "AbortError") setError(err.message);
@@ -61,6 +72,7 @@ export function useProfileMutations() {
     const data = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(data.error || "Failed to update profile");
+    setCached(PROFILE_CACHE_KEY, data as Profile, 120_000);
     return data as Profile;
   };
 

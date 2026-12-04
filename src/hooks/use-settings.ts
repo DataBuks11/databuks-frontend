@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
 
 interface WorkspaceSettings {
   business_name: string | null;
@@ -16,9 +17,12 @@ interface WorkspaceSettings {
   updated_at: string | null;
 }
 
+const SETTINGS_CACHE_KEY = "workspace:settings";
+
 export function useSettings() {
-  const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cached = getCached<WorkspaceSettings>(SETTINGS_CACHE_KEY);
+  const [settings, setSettings] = useState<WorkspaceSettings | null>(cached);
+  const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -27,12 +31,19 @@ export function useSettings() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setLoading(true);
+    const hit = getCached<WorkspaceSettings>(SETTINGS_CACHE_KEY);
+    if (hit) {
+      setSettings(hit);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await fetch("/api/settings", { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch settings");
+      setCached(SETTINGS_CACHE_KEY, json, 120_000);
       setSettings(json);
     } catch (err: any) {
       if (err.name !== "AbortError") setError(err.message);
@@ -64,6 +75,8 @@ export function useSettingsMutations() {
     const data = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(data.error || "Failed to update settings");
+    setCached(SETTINGS_CACHE_KEY, data as WorkspaceSettings, 120_000);
+    invalidateCache("dashboard:");
     return data as WorkspaceSettings;
   };
 

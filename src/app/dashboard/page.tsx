@@ -15,6 +15,8 @@ import { ChartArea } from "@/components/charts/area-chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createClient } from "@/lib/supabase/client";
 import { formatNumber } from "@/lib/utils";
+import { useDashboardUser } from "@/components/dashboard/user-context";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 interface Overview {
   totalLeads: number;
@@ -43,44 +45,58 @@ function getFormattedDate() {
   }).format(new Date());
 }
 
+const ANALYTICS_CACHE_KEY = "dashboard:analytics:14";
+const EVENTS_CACHE_KEY = "dashboard:events";
+
 export default function DashboardPage() {
+  const initialUser = useDashboardUser();
   const [greeting] = useState(getGreeting());
   const [date] = useState(getFormattedDate());
-  const [userName, setUserName] = useState("");
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [leadChart, setLeadChart] = useState<{ day: string; value: number }[]>([]);
-  const [msgChart, setMsgChart] = useState<{ day: string; value: number }[]>([]);
-  const [recentEvents, setRecentEvents] = useState<{ label: string; at: string }[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [userName, setUserName] = useState(initialUser?.name ?? "");
+
+  const cachedAnalytics = getCached<{
+    overview: Overview;
+    leadChart: { day: string; value: number }[];
+    msgChart: { day: string; value: number }[];
+  }>(ANALYTICS_CACHE_KEY);
+  const cachedEvents = getCached<{ label: string; at: string }[]>(EVENTS_CACHE_KEY);
+
+  const [overview, setOverview] = useState<Overview | null>(cachedAnalytics?.overview ?? null);
+  const [leadChart, setLeadChart] = useState<{ day: string; value: number }[]>(cachedAnalytics?.leadChart ?? []);
+  const [msgChart, setMsgChart] = useState<{ day: string; value: number }[]>(cachedAnalytics?.msgChart ?? []);
+  const [recentEvents, setRecentEvents] = useState<{ label: string; at: string }[]>(cachedEvents ?? []);
+  const [loading, setLoading] = useState(!cachedAnalytics);
 
   useEffect(() => {
     const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      const name = data.user?.user_metadata?.full_name || data.user?.email?.split("@")[0] || "";
-      setUserName(name);
-    });
+    if (!initialUser?.id) {
+      supabase.auth.getUser().then(({ data }) => {
+        const name = data.user?.user_metadata?.full_name || data.user?.email?.split("@")[0] || "";
+        if (name) setUserName(name);
+      });
+    }
 
     let cancelled = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
     const load = async () => {
       try {
         const res = await fetch("/api/analytics?days=14");
         const json = await res.json();
         if (cancelled) return;
-        if (!json.error) {
+        if (!json.error && json.overview) {
+          const nextLeadChart = (json.buckets ?? []).map((b: any) => ({ day: b.day.slice(5).replace("-", "/"), value: b.leads }));
+          const nextMsgChart = (json.buckets ?? []).map((b: any) => ({ day: b.day.slice(5).replace("-", "/"), value: b.messages }));
           setOverview(json.overview);
-          setLeadChart(
-            (json.buckets ?? []).map((b: any) => ({ day: b.day.slice(5).replace("-", "/"), value: b.leads }))
-          );
-          setMsgChart(
-            (json.buckets ?? []).map((b: any) => ({ day: b.day.slice(5).replace("-", "/"), value: b.messages }))
-          );
+          setLeadChart(nextLeadChart);
+          setMsgChart(nextMsgChart);
+          setCached(ANALYTICS_CACHE_KEY, { overview: json.overview, leadChart: nextLeadChart, msgChart: nextMsgChart }, 45_000);
         }
       } catch {
       } finally {
         if (!cancelled) setLoading(false);
       }
     };
-    load();
 
     const loadEvents = async () => {
       const { data: events } = await supabase
@@ -88,29 +104,35 @@ export default function DashboardPage() {
         .select("event_type, created_at")
         .order("created_at", { ascending: false })
         .limit(8);
-      if (events) {
-        setRecentEvents(
-          events.map((e: any) => ({
-            label: e.event_type.replace(/_/g, " ").toLowerCase(),
-            at: new Date(e.created_at).toLocaleString(),
-          }))
-        );
-      }
+      if (cancelled || !events) return;
+      const mapped = events.map((e: any) => ({
+        label: e.event_type.replace(/_/g, " ").toLowerCase(),
+        at: new Date(e.created_at).toLocaleString(),
+      }));
+      setRecentEvents(mapped);
+      setCached(EVENTS_CACHE_KEY, mapped, 45_000);
     };
-    loadEvents();
+
+    void Promise.all([load(), loadEvents()]);
+
+    const scheduleReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => { void load(); }, 1500);
+    };
 
     const channel = supabase
       .channel("dashboard-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "leads" }, () => load())
-      .on("postgres_changes", { event: "*", schema: "public", table: "meetings" }, () => load())
-      .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () => load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "leads" }, scheduleReload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "meetings" }, scheduleReload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, scheduleReload)
       .subscribe();
 
     return () => {
       cancelled = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [initialUser?.id]);
 
   const stats = [
     { title: "Total Leads", value: overview ? formatNumber(overview.totalLeads) : "—", change: overview ? `+${overview.newLeads7d} this week` : "", icon: Users, trend: "up" as const },

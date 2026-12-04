@@ -241,12 +241,7 @@ export async function getAllPlatformCapabilities(
   userId: string
 ): Promise<PlatformCapabilityRecord[]> {
   const platforms = ["instagram", "facebook", "linkedin", "whatsapp", "email"];
-  const results: PlatformCapabilityRecord[] = [];
-
-  for (const platform of platforms) {
-    const cap = await getVerifiedCapabilities(supabase, userId, platform);
-    results.push(cap);
-  }
-
-  return results;
+  return Promise.all(
+    platforms.map((platform) => getVerifiedCapabilities(supabase, userId, platform))
+  );
 }

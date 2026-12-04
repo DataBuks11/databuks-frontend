@@ -19,7 +19,9 @@ export async function GET(request: NextRequest) {
     if (platform && platform !== "all") query = query.eq("platform", platform);
     if (status && status !== "all") query = query.eq("status", status);
 
-    const { data, count, error } = await query.order("updated_at", { ascending: false });
+    const { data, count, error } = await query
+      .order("updated_at", { ascending: false })
+      .limit(100);
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 

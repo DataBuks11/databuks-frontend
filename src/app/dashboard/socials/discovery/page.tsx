@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { createClient } from "@/lib/supabase/client";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -90,9 +91,19 @@ const PLATFORM_COLORS: Record<string, string> = {
 // ─── Component ──────────────────────────────────────────────────────────────
 
 export default function DiscoveryPage() {
-  const [leads, setLeads] = useState<DiscoveredLead[]>([]);
-  const [capabilities, setCapabilities] = useState<PlatformCapability[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [filterPlatform, setFilterPlatform] = useState("all");
+  const [filterStage, setFilterStage] = useState("all");
+
+  const listCacheKey = `discovery:list:${page}:${filterPlatform}:${filterStage}`;
+  const capsCacheKey = "discovery:caps";
+  const cachedList = getCached<{ leads: DiscoveredLead[]; total: number }>(listCacheKey);
+  const cachedCaps = getCached<PlatformCapability[]>(capsCacheKey);
+
+  const [leads, setLeads] = useState<DiscoveredLead[]>(cachedList?.leads ?? []);
+  const [capabilities, setCapabilities] = useState<PlatformCapability[]>(cachedCaps ?? []);
+  const [loading, setLoading] = useState(!cachedList);
   const [scanning, setScanning] = useState(false);
   const [selectedLead, setSelectedLead] = useState<DiscoveredLead | null>(null);
   const [detailData, setDetailData] = useState<any>(null);
@@ -101,10 +112,6 @@ export default function DiscoveryPage() {
   const [handoffLead, setHandoffLead] = useState<DiscoveredLead | null>(null);
   const [handoffLoading, setHandoffLoading] = useState(false);
   const [scanResults, setScanResults] = useState<Record<string, any> | null>(null);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [filterPlatform, setFilterPlatform] = useState("all");
-  const [filterStage, setFilterStage] = useState("all");
 
   const supabase = createClient();
 
@@ -117,8 +124,11 @@ export default function DiscoveryPage() {
       const res = await fetch(`/api/ai/discovery?${params}`);
       const json = await res.json();
       if (!json.error) {
-        setLeads(json.discovered_leads ?? []);
-        setTotal(json.total ?? 0);
+        const nextLeads = json.discovered_leads ?? [];
+        const nextTotal = json.total ?? 0;
+        setLeads(nextLeads);
+        setTotal(nextTotal);
+        setCached(`discovery:list:${page}:${filterPlatform}:${filterStage}`, { leads: nextLeads, total: nextTotal }, 45_000);
       }
     } catch (err) {
       console.error("Failed to load discovered leads:", err);
@@ -130,7 +140,9 @@ export default function DiscoveryPage() {
       const res = await fetch("/api/ai/discovery/capabilities");
       const json = await res.json();
       if (!json.error) {
-        setCapabilities(json.platforms ?? []);
+        const plats = json.platforms ?? [];
+        setCapabilities(plats);
+        setCached(capsCacheKey, plats, 60_000);
       }
     } catch (err) {
       console.error("Failed to load capabilities:", err);
@@ -139,12 +151,12 @@ export default function DiscoveryPage() {
 
   useEffect(() => {
     async function init() {
-      setLoading(true);
+      if (!getCached(listCacheKey)) setLoading(true);
       await Promise.all([loadLeads(), loadCapabilities()]);
       setLoading(false);
     }
     init();
-  }, [loadLeads, loadCapabilities]);
+  }, [loadLeads, loadCapabilities, listCacheKey]);
 
   const handleScan = async () => {
     setScanning(true);

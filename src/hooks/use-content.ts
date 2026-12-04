@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
 import type { ContentItem } from "@/types";
 
 interface ContentQueryParams {
@@ -25,35 +26,52 @@ function toCamelCase(item: any): ContentItem {
 }
 
 export function useContent(params: ContentQueryParams = {}) {
-  const [content, setContent] = useState<ContentItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
   const searchParams = new URLSearchParams();
   if (params.status && params.status !== "all") searchParams.set("status", params.status);
   if (params.type && params.type !== "all") searchParams.set("type", params.type);
   if (params.platform && params.platform !== "all") searchParams.set("platform", params.platform);
   const qs = searchParams.toString();
   const url = `/api/content${qs ? `?${qs}` : ""}`;
+  const cacheKey = `content:${url}`;
+  const cached = getCached<{ content: ContentItem[]; total: number }>(cacheKey);
+
+  const [content, setContent] = useState<ContentItem[]>(cached?.content ?? []);
+  const [total, setTotal] = useState(cached?.total ?? 0);
+  const [loading, setLoading] = useState(!cached);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchContent = useCallback(async () => {
-    setLoading(true);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const hit = getCached<{ content: ContentItem[]; total: number }>(cacheKey);
+    if (hit) {
+      setContent(hit.content);
+      setTotal(hit.total);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch content");
-      setContent((json.content || []).map(toCamelCase));
-      setTotal(json.total ?? 0);
+      const list = (json.content || []).map(toCamelCase);
+      const t = json.total ?? 0;
+      setCached(cacheKey, { content: list, total: t }, 45_000);
+      setContent(list);
+      setTotal(t);
     } catch (err: any) {
-      setError(err.message);
+      if (err.name !== "AbortError") setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [url]);
+  }, [url, cacheKey]);
 
-  useEffect(() => { fetchContent(); }, [fetchContent]);
+  useEffect(() => { fetchContent(); return () => abortRef.current?.abort(); }, [fetchContent]);
 
   return { content, total, loading, error, refetch: fetchContent };
 }
@@ -71,6 +89,7 @@ export function useContentMutations() {
     const result = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(result.error || "Failed to create content");
+    invalidateCache("content:");
     return toCamelCase(result);
   };
 
@@ -84,6 +103,7 @@ export function useContentMutations() {
     const result = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(result.error || "Failed to update content");
+    invalidateCache("content:");
     return toCamelCase(result);
   };
 
@@ -92,12 +112,10 @@ export function useContentMutations() {
     const res = await fetch(`/api/content/${id}`, { method: "DELETE" });
     setLoading(false);
     if (!res.ok) throw new Error("Failed to delete content");
+    invalidateCache("content:");
     return true;
   };
 
-  // AI generation via the existing backend (same endpoint WhatsApp
-  // "post banao" uses). Approval still happens on WhatsApp only.
-  // Returns the full API result ({ post, generation, whatsappPushed }).
   const generateContent = async (data: { provider: string; content_type: string; topic?: string }) => {
     setLoading(true);
     try {
@@ -108,6 +126,7 @@ export function useContentMutations() {
       });
       const result = await res.json();
       if (!res.ok) throw new Error(result.error || "Failed to generate content");
+      invalidateCache("content:");
       return result;
     } finally {
       setLoading(false);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
 import type { Lead } from "@/types";
 
 function toCamelCase(lead: any): Lead {
@@ -38,12 +39,9 @@ interface LeadsResponse {
   totalPages: number;
 }
 
-export function useLeads(params: LeadQueryParams = {}) {
-  const [data, setData] = useState<LeadsResponse>({ leads: [], total: 0, page: 1, totalPages: 1 });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+const EMPTY_LEADS: LeadsResponse = { leads: [], total: 0, page: 1, totalPages: 1 };
 
+export function useLeads(params: LeadQueryParams = {}) {
   const searchParams = new URLSearchParams();
   if (params.search) searchParams.set("search", params.search);
   if (params.status && params.status !== "all") searchParams.set("status", params.status);
@@ -53,30 +51,45 @@ export function useLeads(params: LeadQueryParams = {}) {
 
   const queryString = searchParams.toString();
   const url = `/api/leads${queryString ? `?${queryString}` : ""}`;
+  const cacheKey = `leads:${url}`;
+  const cached = getCached<LeadsResponse>(cacheKey);
+
+  const [data, setData] = useState<LeadsResponse>(cached ?? EMPTY_LEADS);
+  const [loading, setLoading] = useState(!cached);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchLeads = useCallback(async () => {
     if (abortRef.current) abortRef.current.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setLoading(true);
+    const hit = getCached<LeadsResponse>(cacheKey);
+    if (hit) {
+      setData(hit);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await fetch(url, { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch leads");
-      setData({
+      const next: LeadsResponse = {
         leads: (json.leads || []).map(toCamelCase),
         total: json.total ?? 0,
         page: json.page ?? 1,
         totalPages: json.totalPages ?? 1,
-      });
+      };
+      setCached(cacheKey, next, 45_000);
+      setData(next);
     } catch (err: any) {
       if (err.name !== "AbortError") setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [url]);
+  }, [url, cacheKey]);
 
   useEffect(() => { fetchLeads(); return () => { abortRef.current?.abort(); }; }, [fetchLeads]);
 
@@ -104,6 +117,8 @@ export function useLeadMutations() {
     const data = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(data.error || "Failed to create lead");
+    invalidateCache("leads:");
+    invalidateCache("dashboard:");
     return toCamelCase(data);
   };
 
@@ -118,8 +133,6 @@ export function useLeadMutations() {
     delete body.created_at;
     delete body.lead_score;
 
-    if (body.lead_score !== undefined) body.lead_score = Number(body.lead_score);
-
     const res = await fetch(`/api/leads/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -128,6 +141,8 @@ export function useLeadMutations() {
     const data = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(data.error || "Failed to update lead");
+    invalidateCache("leads:");
+    invalidateCache("dashboard:");
     return toCamelCase(data);
   };
 
@@ -139,6 +154,8 @@ export function useLeadMutations() {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || "Failed to delete lead");
     }
+    invalidateCache("leads:");
+    invalidateCache("dashboard:");
     return true;
   };
 

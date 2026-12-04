@@ -577,6 +577,17 @@ async def run_crawl(payload: CrawlRequest, sb: Any, base: str) -> None:
             )
         except Exception:
             pass
+    except Exception as exc:
+        print(f"[crawl] unexpected scan error for {payload.scan_id}: {exc}")
+        try:
+            await update_scan(
+                sb,
+                payload.scan_id,
+                {"status": "FAILED", "error_message": f"Crawler error: {str(exc)[:200]}",
+                 "completed_at": now_iso(), "updated_at": now_iso()},
+            )
+        except Exception:
+            pass
 
 
 async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
@@ -616,14 +627,91 @@ async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
     MAX_RENDERS_PER_SCAN = 25
     RENDER_TIMEOUT_S = 30
     queue = sorted(queue_items, key=lambda item: item["priority"], reverse=True)
+    crawler_lock = asyncio.Lock()
+    render_sem = asyncio.Semaphore(1)
     shared_crawler: Optional[Any] = None
+    js_bundle_cache: Dict[str, str] = {}
+
+    async def extract_js_bundle_text(html: str, page_url: str) -> str:
+        """Fast lightweight JS-bundle text extraction for Vite/React/Next SPAs (zero browser RAM)."""
+        domain = urlparse(page_url).netloc
+        if domain in js_bundle_cache:
+            return js_bundle_cache[domain]
+        scripts = []
+        for m in re.finditer(r'<script[^>]+src=["\']([^"\']+\.js(?:\?[^"\']*)?)["\']', html, re.IGNORECASE):
+            src = urljoin(page_url, m.group(1))
+            if is_safe_url(src) and src not in scripts:
+                scripts.append(src)
+        if not scripts:
+            js_bundle_cache[domain] = ""
+            return ""
+        bundle_texts: List[str] = []
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=8.0) as client:
+                for src in scripts[:2]:
+                    try:
+                        r = await client.get(src)
+                        if r.status_code < 400 and len(r.text) < 2_500_000:
+                            bundle_texts.append(r.text)
+                    except Exception:
+                        continue
+                chunk_urls: List[str] = []
+                for js in bundle_texts:
+                    for cm in re.finditer(r'["\']((?:assets|chunks|static)/[A-Za-z0-9_.\-/]+\.js)["\']', js):
+                        u = urljoin(page_url, "/" + cm.group(1).lstrip("/"))
+                        if u not in chunk_urls and len(chunk_urls) < 6:
+                            chunk_urls.append(u)
+                for cu in chunk_urls:
+                    try:
+                        r = await client.get(cu)
+                        if r.status_code < 400 and len(r.text) < 2_500_000:
+                            bundle_texts.append(r.text)
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        seen_s: set = set()
+        snippets: List[str] = []
+        for js in bundle_texts:
+            added = 0
+            for sm in re.finditer(r'(["\'])([A-Za-z0-9][^"\'\\\n]{14,240})\1', js):
+                s = sm.group(2).replace("\\n", " ").strip()
+                if " " not in s or s.startswith(("http", "rgba(", "var(", "calc(", "M0 ", "m0 ", "className")):
+                    continue
+                if re.search(r"[{};=]|function\(|=>|return ", s):
+                    continue
+                if sum(c.isalpha() for c in s) < 12 or s in seen_s:
+                    continue
+                seen_s.add(s)
+                snippets.append(s)
+                added += 1
+                if added >= 140:
+                    break
+        result_text = "\n".join(snippets)[:20000]
+        js_bundle_cache[domain] = result_text
+        return result_text
 
     async def get_shared_crawler() -> Any:
         nonlocal shared_crawler
-        if shared_crawler is None:
-            from crawl4ai import AsyncWebCrawler
-            shared_crawler = AsyncWebCrawler()
-            await shared_crawler.__aenter__()
+        async with crawler_lock:
+            if shared_crawler is None:
+                from crawl4ai import AsyncWebCrawler
+                try:
+                    from crawl4ai import BrowserConfig
+                    bcfg = BrowserConfig(
+                        headless=True,
+                        extra_args=[
+                            "--no-sandbox",
+                            "--disable-dev-shm-usage",
+                            "--disable-gpu",
+                            "--no-zygote",
+                            "--disable-extensions",
+                        ],
+                    )
+                    shared_crawler = AsyncWebCrawler(config=bcfg)
+                except Exception:
+                    shared_crawler = AsyncWebCrawler()
+                await shared_crawler.__aenter__()
         return shared_crawler
 
     async def process_item(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -650,31 +738,46 @@ async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
             link_count = len(static_evidence["links"])
             heading_count = len(static_evidence["headings"])
             if looks_like_js_shell(static_evidence["text"], static_evidence["html_len"], link_count, heading_count, response.text):
-                # JS shell: render it, but bounded (count + timeout + global
-                # budget reserve) so one heavy site can't blow the 3-min scan.
-                if render_attempts < MAX_RENDERS_PER_SCAN and time.time() - started < timeout_s - 10:
+                # JS shell: render serialized behind render_sem so 512MB Railway container
+                # NEVER OOMs from parallel Chromium tabs, and enrich with JS bundle copy if needed.
+                if render_attempts < min(MAX_RENDERS_PER_SCAN, 12) and time.time() - started < timeout_s - 10:
                     render_attempts += 1
                     try:
-                        evidence = await asyncio.wait_for(
-                            render_with_crawl4ai(url, await get_shared_crawler()),
-                            timeout=RENDER_TIMEOUT_S,
-                        )
+                        async with render_sem:
+                            crawler = await get_shared_crawler()
+                            evidence = await asyncio.wait_for(
+                                render_with_crawl4ai(url, crawler),
+                                timeout=RENDER_TIMEOUT_S,
+                            )
                     except Exception as exc:
                         render_failed += 1
                         print(f"[render] failed for {url}: {exc}")
                         evidence = None
-                else:
-                    evidence = None
                 if evidence is None:
+                    bundle_copy = await extract_js_bundle_text(response.text, url)
                     evidence = static_evidence
-                    evidence["rendered"] = False
-                    evidence["render_method"] = "static"
+                    if bundle_copy:
+                        evidence["text"] = f"{static_evidence['text']}\n\n{bundle_copy}".strip()
+                        evidence["rendered"] = True
+                        evidence["render_method"] = "js_bundle"
+                    else:
+                        evidence["rendered"] = False
+                        evidence["render_method"] = "static"
             else:
                 evidence = static_evidence
                 evidence["rendered"] = False
                 evidence["render_method"] = "static"
         else:
-            evidence = await render_with_crawl4ai(url, await get_shared_crawler())
+            try:
+                async with render_sem:
+                    crawler = await get_shared_crawler()
+                    evidence = await asyncio.wait_for(
+                        render_with_crawl4ai(url, crawler),
+                        timeout=RENDER_TIMEOUT_S,
+                    )
+            except Exception as exc:
+                print(f"[render] fallback failed for {url}: {exc}")
+                evidence = None
             if evidence is None:
                 failed_rows += 1
                 return {"url": url, "failed": True}
@@ -805,16 +908,15 @@ async def render_with_crawl4ai(url: str, crawler: Any) -> Optional[Dict[str, Any
 
         config = CrawlerRunConfig(
             cache_mode=CacheMode.BYPASS,
-            wait_for="js:() => document.body && document.body.innerText.trim().length > 200",
-            # Tight render budget: JS shells either hydrate fast or never do.
-            # The global time budget (default ~80s) caps total crawl time.
-            page_timeout=15000,
+            page_timeout=18000,
+            delay_before_return_html=1.5,
         )
         result = await crawler.arun(url=url, config=config)
         if result is None or not getattr(result, "success", False):
             return None
-        text = (getattr(result, "markdown", "") or "").strip()
-        if len(text) < 80:
+        markdown = (getattr(result, "markdown", "") or "").strip()
+        cleaned = (getattr(result, "cleaned_html", "") or "").strip()
+        if len(markdown) < 40 and len(cleaned) < 80:
             return None
         return extract_rendered_evidence(result, url, 0)
     except Exception as exc:

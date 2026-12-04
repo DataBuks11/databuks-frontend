@@ -26,6 +26,7 @@ import {
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { SHOW_CONTENT_NAV } from "@/lib/flags";
+import { useDashboardUser } from "@/components/dashboard/user-context";
 
 const navLinks = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -52,17 +53,22 @@ interface MobileSidebarProps {
 
 export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
   const pathname = usePathname();
-  const [userName, setUserName] = useState("");
-  const [userEmail, setUserEmail] = useState("");
+  const initialUser = useDashboardUser();
+  const [userName, setUserName] = useState(initialUser?.name ?? "");
+  const [userEmail, setUserEmail] = useState(initialUser?.email ?? "");
 
   useEffect(() => {
+    if (initialUser?.id) return;
+    let active = true;
     const supabase = createClient();
     supabase.auth.getUser().then(({ data }) => {
-      const name = data.user?.user_metadata?.full_name || data.user?.email?.split("@")[0] || "User";
+      if (!active || !data.user) return;
+      const name = data.user.user_metadata?.full_name || data.user.email?.split("@")[0] || "User";
       setUserName(name);
-      setUserEmail(data.user?.email || "");
-    });
-  }, []);
+      setUserEmail(data.user.email || "");
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [initialUser?.id]);
 
   const initials = userName
     .split(" ")

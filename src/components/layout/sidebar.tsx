@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -26,6 +26,8 @@ import {
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { SHOW_CONTENT_NAV } from "@/lib/flags";
+import { useDashboardUser } from "@/components/dashboard/user-context";
+import { invalidateCache } from "@/lib/cache/client-cache";
 
 const navLinks = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -54,22 +56,20 @@ export default function Sidebar({ collapsed = false, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const supabase = createClient();
-  const [userEmail, setUserEmail] = useState("");
-  const [userName, setUserName] = useState("");
+  const initialUser = useDashboardUser();
+  const [userEmail, setUserEmail] = useState(initialUser?.email ?? "");
+  const [userName, setUserName] = useState(initialUser?.name ?? "");
 
   useEffect(() => {
-    async function getUser() {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          setUserEmail(user.email ?? "");
-          const name = user.user_metadata?.full_name ?? user.email?.split("@")[0] ?? "User";
-          setUserName(name);
-        }
-      } catch {}
-    }
-    getUser();
-  }, [supabase]);
+    if (initialUser?.id) return;
+    let active = true;
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (!active || !user) return;
+      setUserEmail(user.email ?? "");
+      setUserName(user.user_metadata?.full_name ?? user.email?.split("@")[0] ?? "User");
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [initialUser?.id, supabase]);
 
   const initials = userName
     .split(" ")
@@ -79,6 +79,7 @@ export default function Sidebar({ collapsed = false, onToggle }: SidebarProps) {
     .slice(0, 2) || "U";
 
   async function handleSignOut() {
+    invalidateCache();
     await supabase.auth.signOut();
     router.push("/");
     router.refresh();

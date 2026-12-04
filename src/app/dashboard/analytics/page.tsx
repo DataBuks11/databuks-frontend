@@ -14,6 +14,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChartArea } from "@/components/charts/area-chart";
 import { cn, formatNumber } from "@/lib/utils";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 const dateRanges = ["7d", "30d", "90d"] as const;
 type DateRange = (typeof dateRanges)[number];
@@ -36,19 +37,29 @@ interface AnalyticsResponse {
 
 export default function AnalyticsPage() {
   const [dateRange, setDateRange] = useState<DateRange>("30d");
-  const [data, setData] = useState<AnalyticsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const days = dateRange === "7d" ? 7 : dateRange === "30d" ? 30 : 90;
+  const cacheKey = `analytics:${days}`;
+  const cached = getCached<AnalyticsResponse>(cacheKey);
+  const [data, setData] = useState<AnalyticsResponse | null>(cached);
+  const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const days = dateRange === "7d" ? 7 : dateRange === "30d" ? 30 : 90;
-    setLoading(true);
+    const key = `analytics:${days}`;
+    const hit = getCached<AnalyticsResponse>(key);
+    if (hit) {
+      setData(hit);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     fetch(`/api/analytics?days=${days}`)
       .then((res) => res.json())
       .then((json) => {
         if (cancelled) return;
         if (json.error) throw new Error(json.error);
+        setCached(key, json, 45_000);
         setData(json);
         setError(null);
       })
@@ -61,7 +72,7 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [dateRange]);
+  }, [days]);
 
   const cards = useMemo(() => {
     const o = data?.overview;

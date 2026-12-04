@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
 import type { Conversation } from "@/types";
 
 interface Message {
@@ -46,60 +47,94 @@ function toCamelCase(conv: any): Conversation {
 }
 
 export function useConversations(params?: { platform?: string; status?: string }) {
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
   const searchParams = new URLSearchParams();
   if (params?.platform && params.platform !== "all") searchParams.set("platform", params.platform);
   if (params?.status && params.status !== "all") searchParams.set("status", params.status);
   const qs = searchParams.toString();
   const url = `/api/conversations${qs ? `?${qs}` : ""}`;
+  const cacheKey = `convs:${url}`;
+  const cached = getCached<{ conversations: Conversation[]; total: number }>(cacheKey);
+
+  const [conversations, setConversations] = useState<Conversation[]>(cached?.conversations ?? []);
+  const [total, setTotal] = useState(cached?.total ?? 0);
+  const [loading, setLoading] = useState(!cached);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchConversations = useCallback(async () => {
-    setLoading(true);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const hit = getCached<{ conversations: Conversation[]; total: number }>(cacheKey);
+    if (hit) {
+      setConversations(hit.conversations);
+      setTotal(hit.total);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch conversations");
-      setConversations((json.conversations || []).map(toCamelCase));
-      setTotal(json.total ?? 0);
+      const list = (json.conversations || []).map(toCamelCase);
+      const t = json.total ?? 0;
+      setCached(cacheKey, { conversations: list, total: t }, 30_000);
+      setConversations(list);
+      setTotal(t);
     } catch (err: any) {
-      setError(err.message);
+      if (err.name !== "AbortError") setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [url]);
+  }, [url, cacheKey]);
 
-  useEffect(() => { fetchConversations(); }, [fetchConversations]);
+  useEffect(() => { fetchConversations(); return () => abortRef.current?.abort(); }, [fetchConversations]);
 
   return { conversations, total, loading, error, refetch: fetchConversations };
 }
 
 export function useConversationMessages(conversationId: string | null) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [loading, setLoading] = useState(false);
+  const cacheKey = conversationId ? `conv-msgs:${conversationId}` : null;
+  const cached = cacheKey ? getCached<Message[]>(cacheKey) : null;
+
+  const [messages, setMessages] = useState<Message[]>(cached ?? []);
+  const [loading, setLoading] = useState(Boolean(conversationId && !cached));
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchMessages = useCallback(async () => {
-    if (!conversationId) { setMessages([]); return; }
-    setLoading(true);
+    abortRef.current?.abort();
+    if (!conversationId) { setMessages([]); setLoading(false); return; }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const key = `conv-msgs:${conversationId}`;
+    const hit = getCached<Message[]>(key);
+    if (hit) {
+      setMessages(hit);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const res = await fetch(`/api/conversations/${conversationId}/messages`);
+      const res = await fetch(`/api/conversations/${conversationId}/messages`, { signal: controller.signal });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to fetch messages");
-      setMessages(json.messages || []);
+      const list = json.messages || [];
+      setCached(key, list, 30_000);
+      setMessages(list);
     } catch (err: any) {
-      setError(err.message);
+      if (err.name !== "AbortError") setError(err.message);
     } finally {
       setLoading(false);
     }
   }, [conversationId]);
 
-  useEffect(() => { fetchMessages(); }, [fetchMessages]);
+  useEffect(() => { fetchMessages(); return () => abortRef.current?.abort(); }, [fetchMessages]);
 
   return { messages, loading, error, refetch: fetchMessages };
 }
@@ -118,6 +153,8 @@ export function useConversationMutations() {
       const json = await res.json();
       setLoading(false);
       if (!res.ok) throw new Error(json.error || "Failed to send message");
+      invalidateCache(`conv-msgs:${conversationId}`);
+      invalidateCache("convs:");
       return json;
     } catch (err: any) {
       setLoading(false);
@@ -142,6 +179,7 @@ export function useConversationMutations() {
     const json = await res.json();
     setLoading(false);
     if (!res.ok) throw new Error(json.error || "Failed to create conversation");
+    invalidateCache("convs:");
     return json;
   };
 

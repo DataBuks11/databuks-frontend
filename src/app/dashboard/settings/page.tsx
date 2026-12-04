@@ -43,6 +43,7 @@ import { settingsData } from "@/lib/data";
 import { useSettings, useSettingsMutations } from "@/hooks/use-settings";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { useDashboardUser } from "@/components/dashboard/user-context";
 import type { ApiKey as ApiKeyType, SettingsData } from "@/types";
 
 type TabId = "business-profile" | "business-context" | "notifications" | "integrations" | "api-keys" | "security" | "personal-whatsapp";
@@ -108,17 +109,20 @@ const envVariant: Record<ApiKeyType["environment"], "success" | "info" | "warnin
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<TabId>("business-profile");
 
+  const initialUser = useDashboardUser();
+
   // Admin detection
-  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(initialUser?.email ?? null);
   const isAdmin = !!userEmail && ADMIN_EMAILS.includes(userEmail);
   const tabs = baseTabs.filter((t) => !t.adminOnly || isAdmin);
 
   useEffect(() => {
+    if (initialUser?.email) return;
     const supabase = createClient();
     supabase.auth.getUser().then(({ data }) => {
       setUserEmail(data.user?.email ?? null);
     });
-  }, []);
+  }, [initialUser?.email]);
 
   // Personal WhatsApp state
   const [personalWA, setPersonalWA] = useState<{

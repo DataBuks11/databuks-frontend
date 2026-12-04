@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { formatNumber } from "@/lib/utils";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 interface WhyThisLead {
   match_reason?: string;
@@ -94,10 +95,13 @@ async function safeJson(res: Response): Promise<any> {
   }
 }
 
+const FIND_LEADS_CACHE_KEY = "growth:find-leads";
+
 export default function FindLeadsPage() {
-  const [leads, setLeads] = useState<DiscoveredLead[]>([]);
-  const [latestRun, setLatestRun] = useState<DiscoveryRun | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cached = getCached<{ leads: DiscoveredLead[]; latestRun: DiscoveryRun | null }>(FIND_LEADS_CACHE_KEY);
+  const [leads, setLeads] = useState<DiscoveredLead[]>(cached?.leads ?? []);
+  const [latestRun, setLatestRun] = useState<DiscoveryRun | null>(cached?.latestRun ?? null);
+  const [loading, setLoading] = useState(!cached);
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -107,8 +111,10 @@ export default function FindLeadsPage() {
       const res = await fetch("/api/growth/find-leads");
       const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to load");
-      setLeads(json.leads ?? []);
-      setLatestRun(json.latest_run ?? null);
+      const next = { leads: json.leads ?? [], latestRun: json.latest_run ?? null };
+      setLeads(next.leads);
+      setLatestRun(next.latestRun);
+      setCached(FIND_LEADS_CACHE_KEY, next, 45_000);
     } catch (err: any) {
       setError(err.message);
     } finally {

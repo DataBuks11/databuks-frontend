@@ -50,6 +50,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { websiteData } from "@/lib/data";
 import type { WebsiteData } from "@/types";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 const tabVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -255,12 +256,15 @@ function buildView(results: ScanResults | null | undefined): WebsiteData {
   };
 }
 
+const WEBSITE_CACHE_KEY = "website:latest";
+
 export default function WebsiteIntelligencePage() {
+  const cachedScan = getCached<WebsiteScan>(WEBSITE_CACHE_KEY);
   const [activeTab, setActiveTab] = useState("summary");
-  const [url, setUrl] = useState("");
-  const [scan, setScan] = useState<WebsiteScan | null>(null);
+  const [url, setUrl] = useState(cachedScan?.url ?? "");
+  const [scan, setScan] = useState<WebsiteScan | null>(cachedScan);
   const [error, setError] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(Boolean(cachedScan && !TERMINAL_STATUSES.includes(cachedScan.status)));
   const [stopping, setStopping] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scanStartingRef = useRef(false);
@@ -306,16 +310,17 @@ export default function WebsiteIntelligencePage() {
           return;
         }
         setScan(json);
+        setCached(WEBSITE_CACHE_KEY, json, 60_000);
         if (TERMINAL_STATUSES.includes(json.status)) {
           stopPolling();
           setScanning(false);
           if (json.status === "FAILED") {
             setError(json.error_message || "Website scan failed. Please try again.");
           }
-        } else if (attempts >= 450) {
+        } else if (attempts >= 150) {
           stopPolling();
           setScanning(false);
-          setError("Scan is taking too long (over 15 minutes). The free LLM is slow — please try again later or check server logs.");
+          setError("Scan timed out after 5 minutes — please retry.");
         }
       } catch {
         stopPolling();
@@ -327,28 +332,23 @@ export default function WebsiteIntelligencePage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/ai/website/scan/latest")
-      .then((res) => res.json())
-      .then((json: WebsiteScan | null) => {
-        if (cancelled) return;
-        if (json && json.url) {
-          setScan(json);
-          setUrl(json.url);
-          if (!TERMINAL_STATUSES.includes(json.status)) {
-            setScanning(true);
-            pollScan(json.id);
-          }
+    Promise.all([
+      fetch("/api/ai/website/scan/latest").then((r) => r.json()).catch(() => null),
+      fetch("/api/profile").then((r) => r.json()).catch(() => null),
+    ]).then(([json, profile]: [WebsiteScan | null, { website?: string | null } | null]) => {
+      if (cancelled) return;
+      if (json && json.url) {
+        setScan(json);
+        setCached(WEBSITE_CACHE_KEY, json, 60_000);
+        setUrl(json.url);
+        if (!TERMINAL_STATUSES.includes(json.status)) {
+          setScanning(true);
+          pollScan(json.id);
         }
-      })
-      .catch(() => {});
-    fetch("/api/profile")
-      .then((res) => res.json())
-      .then((profile: { website?: string | null }) => {
-        if (!cancelled && profile?.website) {
-          setUrl((current) => current || profile.website || "");
-        }
-      })
-      .catch(() => {});
+      } else if (profile?.website) {
+        setUrl((current) => current || profile.website || "");
+      }
+    });
     return () => {
       cancelled = true;
       stopPolling();

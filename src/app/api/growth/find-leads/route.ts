@@ -29,15 +29,16 @@ export async function GET(request: NextRequest) {
       query = query.gte("metadata->>final_score", String(minScore));
     }
 
-    const { data: leads, error } = await query;
+    const [{ data: leads, error }, { data: runs }] = await Promise.all([
+      query,
+      supabase
+        .from("discovery_runs")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(1),
+    ]);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-    const { data: runs } = await supabase
-      .from("discovery_runs")
-      .select("*")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
-      .limit(1);
 
     return NextResponse.json({
       leads: leads ?? [],

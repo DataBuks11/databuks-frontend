@@ -24,6 +24,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/utils";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 // Real handoff queue (API-backed). Social post/DM approvals live separately;
 // this page owns MEETING handoffs: approve -> stage MEETING + suggested row.
@@ -96,22 +97,27 @@ function mapHandoff(row: any): QueueItem {
   };
 }
 
+const APPROVALS_CACHE_KEY = "approvals:queue";
+
 export default function ApprovalsPage() {
   const [filter, setFilter] = useState<FilterKey>("pending");
-  const [items, setItems] = useState<QueueItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedItems = getCached<QueueItem[]>(APPROVALS_CACHE_KEY);
+  const [items, setItems] = useState<QueueItem[]>(cachedItems ?? []);
+  const [loading, setLoading] = useState(!cachedItems);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
 
   const loadQueue = useCallback(async () => {
-    setLoading(true);
+    if (!getCached<QueueItem[]>(APPROVALS_CACHE_KEY)) setLoading(true);
     setLoadError(null);
     try {
       const res = await fetch("/api/ai/discovery/handoff?status=all", { cache: "no-store" });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error ?? "Failed to load approvals");
       const rows = Array.isArray(json?.handoff_requests) ? json.handoff_requests : [];
-      setItems(rows.map(mapHandoff));
+      const mapped = rows.map(mapHandoff);
+      setItems(mapped);
+      setCached(APPROVALS_CACHE_KEY, mapped, 30_000);
     } catch (err: any) {
       setLoadError(err?.message ?? "Failed to load approvals");
     } finally {

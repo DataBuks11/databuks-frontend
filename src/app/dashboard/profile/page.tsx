@@ -15,47 +15,55 @@ import { useProfile, useProfileMutations } from "@/hooks/use-profile";
 import { useSettings, useSettingsMutations } from "@/hooks/use-settings";
 import { createClient } from "@/lib/supabase/client";
 import { formatNumber } from "@/lib/utils";
+import { useDashboardUser } from "@/components/dashboard/user-context";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 const timezones = ["Asia/Kolkata", "Asia/Dubai", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles", "Australia/Sydney", "UTC"];
 const dateFormats = ["MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"];
 
 export default function ProfilePage() {
+  const initialUser = useDashboardUser();
   const { profile, loading: profileLoading, refetch: refetchProfile } = useProfile();
   const { updateProfile, loading: saveLoading } = useProfileMutations();
   const { settings, refetch: refetchSettings } = useSettings();
   const { updateSettings } = useSettingsMutations();
 
+  const cachedStats = getCached<{ leads: number; meetings: number; conversations: number; scans: number; daysActive: number }>("profile:stats");
   const [formData, setFormData] = useState({ firstName: "", lastName: "", displayName: "", email: "", phone: "", website: "" });
   const [initialized, setInitialized] = useState(false);
   const [preferences, setPreferences] = useState({ theme: "dark", timezone: "", dateFormat: "MM/DD/YYYY", weeklyDigest: false });
   const [prefsInitialized, setPrefsInitialized] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [realStats, setRealStats] = useState({ leads: 0, meetings: 0, conversations: 0, scans: 0, daysActive: 0 });
-  const [authEmail, setAuthEmail] = useState("");
+  const [realStats, setRealStats] = useState(cachedStats ?? { leads: 0, meetings: 0, conversations: 0, scans: 0, daysActive: 0 });
+  const [authEmail, setAuthEmail] = useState(initialUser?.email ?? "");
   const [signInMethod, setSignInMethod] = useState("Email & Password");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    let active = true;
     fetch("/api/analytics?days=30").then((r) => r.json()).then((json) => {
-      if (!json.error && json.overview) {
-        setRealStats({
-          leads: json.overview.totalLeads ?? 0,
-          meetings: json.overview.meetingsBooked ?? 0,
-          conversations: json.overview.conversations ?? 0,
-          scans: json.overview.websiteScans ?? 0,
-          daysActive: 0,
-        });
-      }
+      if (!active || json.error || !json.overview) return;
+      const next = {
+        leads: json.overview.totalLeads ?? 0,
+        meetings: json.overview.meetingsBooked ?? 0,
+        conversations: json.overview.conversations ?? 0,
+        scans: json.overview.websiteScans ?? 0,
+        daysActive: 0,
+      };
+      setRealStats((prev) => ({ ...next, daysActive: prev.daysActive }));
+      setCached("profile:stats", next, 60_000);
     }).catch(() => {});
-    const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      if (data.user) {
+    if (!initialUser?.id) {
+      const supabase = createClient();
+      supabase.auth.getUser().then(({ data }) => {
+        if (!active || !data.user) return;
         setAuthEmail(data.user.email ?? "");
         const providers = (data.user.identities ?? []).map((i: any) => i.provider);
         setSignInMethod(providers.length > 0 ? providers.map((p: string) => (p === "email" ? "Email & Password" : p)).join(", ") : "Email & Password");
-      }
-    });
-  }, []);
+      });
+    }
+    return () => { active = false; };
+  }, [initialUser?.id]);
 
   useEffect(() => {
     if (profile) {

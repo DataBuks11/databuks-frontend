@@ -14,6 +14,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { createClient } from "@/lib/supabase/client";
 import { SHOW_TELEGRAM } from "@/lib/flags";
+import { useDashboardUser } from "@/components/dashboard/user-context";
+import { getCached, setCached } from "@/lib/cache/client-cache";
 
 const TRACE = (tag: string, data?: any) => {
   if (data !== undefined) console.log(`[TRACE:${tag}]`, data);
@@ -60,15 +62,25 @@ const platformConfig: Record<string, {
 
 interface ComposioItem { id: string; appName: string; app_name?: string; integration_id?: string; appId: string; status: string; createdAt: string; }
 
+const SOCIALS_CACHE_KEY = "socials:state";
+
 export default function SocialsPage() {
+  const initialUser = useDashboardUser();
+  const cachedSocials = getCached<{
+    connections: any[];
+    whatsAppStatus: boolean;
+    capabilities: any[];
+    activity: any[];
+  }>(SOCIALS_CACHE_KEY);
+
   const [connections, setConnections] = useState<ComposioItem[]>([]);
-  const [supabaseConnections, setSupabaseConnections] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [supabaseConnections, setSupabaseConnections] = useState<any[]>(cachedSocials?.connections ?? []);
+  const [loading, setLoading] = useState(!cachedSocials);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [userId, setUserId] = useState("");
+  const [userId, setUserId] = useState(initialUser?.id ?? "");
 
-  const [whatsAppStatus, setWhatsAppStatus] = useState(false);
+  const [whatsAppStatus, setWhatsAppStatus] = useState(cachedSocials?.whatsAppStatus ?? false);
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrLoading, setQrLoading] = useState(false);
@@ -83,12 +95,12 @@ export default function SocialsPage() {
   const [tgToken, setTgToken] = useState("");
   const [tgLoading, setTgLoading] = useState(false);
   const [tgVerify, setTgVerify] = useState<{ valid: boolean; name?: string; error?: string } | null>(null);
-  const [capabilities, setCapabilities] = useState<any[]>([]);
-  const [activity, setActivity] = useState<any[]>([]);
+  const [capabilities, setCapabilities] = useState<any[]>(cachedSocials?.capabilities ?? []);
+  const [activity, setActivity] = useState<any[]>(cachedSocials?.activity ?? []);
 
   const supabase = createClient();
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
-  const supabaseRef = useRef<any[]>([]);
+  const supabaseRef = useRef<any[]>(cachedSocials?.connections ?? []);
 
   useEffect(() => {
     TRACE("MOUNT", "SocialsPage loaded");
@@ -99,20 +111,29 @@ export default function SocialsPage() {
   async function init() {
     try {
       TRACE("INIT", "START");
-      const { data: { user } } = await supabase.auth.getUser();
-      const resolvedId = resolveUserId(user);
-      TRACE("INIT", { userFromAuth: user?.id, email: user?.email, resolvedId });
-      setUserId(resolvedId ?? "");
-      await loadAndVerify();
-      await syncFromComposio();
-      await checkWhatsAppStatus();
-      await checkTelegramStatus();
-      fetch("/api/social/capabilities").then((r) => r.json()).then((json) => {
-        if (!json.error) setCapabilities(json.accounts ?? []);
-      }).catch(() => {});
-      fetch("/api/ai/social/activity").then((r) => r.json()).then((json) => {
-        if (!json.error) setActivity(json.feed ?? []);
-      }).catch(() => {});
+      let resolvedId = initialUser?.id || resolveUserId(null);
+      if (!resolvedId) {
+        const { data: { user } } = await supabase.auth.getUser();
+        resolvedId = resolveUserId(user);
+      }
+      const uid = resolvedId ?? "";
+      setUserId(uid);
+
+      // Run all local DB / internal checks in parallel so first render completes fast.
+      await Promise.all([
+        loadAndVerify(uid),
+        checkWhatsAppStatus(uid),
+        SHOW_TELEGRAM ? checkTelegramStatus(uid) : Promise.resolve(),
+        fetch("/api/social/capabilities").then((r) => r.json()).then((json) => {
+          if (!json.error) setCapabilities(json.accounts ?? []);
+        }).catch(() => {}),
+        fetch("/api/ai/social/activity").then((r) => r.json()).then((json) => {
+          if (!json.error) setActivity(json.feed ?? []);
+        }).catch(() => {}),
+      ]);
+
+      // Background external Composio sync — never block UI render
+      void syncFromComposio(uid);
 
       const params = new URLSearchParams(window.location.search);
       const platform = params.get("platform");
@@ -123,17 +144,15 @@ export default function SocialsPage() {
         pollingRef.current = setInterval(async () => {
           attempts++;
           TRACE("POLLING", { attempt: attempts, platform });
-          await loadAndVerify();
+          await loadAndVerify(uid);
           const connected = supabaseRef.current.some(
             (c: any) => c.platform === platform && c.status === "connected"
           );
-          TRACE("POLLING", { attempt: attempts, connectionsInRef: supabaseRef.current.length, platforms: supabaseRef.current.map((c:any) => ({p:c.platform,s:c.status})), foundConnected: connected });
           if (connected || attempts >= 15) {
-            TRACE("POLLING", connected ? "STOPPED: connection found" : "STOPPED: max attempts reached");
             if (pollingRef.current) clearInterval(pollingRef.current);
             window.history.replaceState({}, "", "/dashboard/socials");
             if (!connected) {
-              await syncFromComposio();
+              await syncFromComposio(uid);
             }
           }
         }, 2000);
@@ -141,13 +160,13 @@ export default function SocialsPage() {
     } catch(e:any) { TRACE("INIT", `ERROR: ${e.message}`); }
   }
 
-  async function syncFromComposio() {
+  async function syncFromComposio(uidOverride?: string) {
     try {
       const res = await fetch("/api/composio/sync");
       if (res.ok) {
         const json = await res.json();
         TRACE("SYNC", { summary: json.summary });
-        await loadAndVerify();
+        await loadAndVerify(uidOverride);
       }
     } catch {}
   }
@@ -200,13 +219,16 @@ export default function SocialsPage() {
     return null;
   }
 
-  async function loadAndVerify() {
+  async function loadAndVerify(uidOverride?: string) {
     TRACE("LOAD_VERIFY", "START");
-    setLoading(true);
+    if (!getCached(SOCIALS_CACHE_KEY)) setLoading(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const uid = resolveUserId(user);
-      TRACE("LOAD_VERIFY", { userFromAuth: user?.id, resolvedUid: uid, hasUser: !!user });
+      let uid = uidOverride || userId || initialUser?.id || resolveUserId(null);
+      if (!uid) {
+        const { data: { user } } = await supabase.auth.getUser();
+        uid = resolveUserId(user);
+      }
+      TRACE("LOAD_VERIFY", { resolvedUid: uid });
       if (!uid) { TRACE("LOAD_VERIFY", "ABORT: no resolved user id"); return; }
 
       const storedConn = localStorage.getItem("composio_pending_conn");
@@ -244,6 +266,12 @@ export default function SocialsPage() {
       TRACE("STATE_UPDATE", { settingConnections: scList.length, platforms: scList.map((c:any) => ({p:c.platform,s:c.status})) });
       setSupabaseConnections(scList);
       supabaseRef.current = scList;
+      setCached(SOCIALS_CACHE_KEY, {
+        connections: scList,
+        whatsAppStatus,
+        capabilities,
+        activity,
+      }, 45_000);
 
       const instaConn = scList.find((c:any) => c.platform === "instagram");
       TRACE("UI_CHECK", { instagramStatus: instaConn?.status, instagramConnectionId: instaConn?.connection_id, isConnectedRenders: instaConn?.status === "connected" });
@@ -396,12 +424,14 @@ export default function SocialsPage() {
     } catch { setPairError("Failed"); } finally { setPairLoading(false); }
   }
 
-  async function checkWhatsAppStatus() {
-    try { if (!userId) return; const res = await fetch(`/api/whatsapp?action=status&userId=${userId}`); const d = await res.json(); setWhatsAppStatus(d.connected ?? false); } catch {}
+  async function checkWhatsAppStatus(uidOverride?: string) {
+    const uid = uidOverride || userId;
+    try { if (!uid) return; const res = await fetch(`/api/whatsapp?action=status&userId=${uid}`); const d = await res.json(); setWhatsAppStatus(d.connected ?? false); } catch {}
   }
 
-  async function checkTelegramStatus() {
-    try { if (!userId) return; const res = await fetch(`/api/telegram?action=status&userId=${userId}`); const d = await res.json(); setTgStatus(d.connected ?? false); if (d.bot) setTgBot(d.bot); } catch {}
+  async function checkTelegramStatus(uidOverride?: string) {
+    const uid = uidOverride || userId;
+    try { if (!uid) return; const res = await fetch(`/api/telegram?action=status&userId=${uid}`); const d = await res.json(); setTgStatus(d.connected ?? false); if (d.bot) setTgBot(d.bot); } catch {}
   }
 
   function openTelegramModal() { setTgModalOpen(true); setTgToken(""); setTgVerify(null); }
