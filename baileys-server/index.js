@@ -942,7 +942,8 @@ app.get("/qr/:userId", (req, res) => {
   res.json({ qrCode: null });
 });
 
-// Disconnect
+// Disconnect — logout BEFORE closing WS so Linked Devices unlink reaches WhatsApp,
+// and wipe both local auth dir + Supabase auth_state so reconnect generates a clean QR.
 app.post("/disconnect", async (req, res) => {
   const { userId, slot } = req.body;
   if (!userId) return res.status(400).json({ error: "userId required" });
@@ -950,15 +951,10 @@ app.post("/disconnect", async (req, res) => {
   const { key } = normalizeKey(userId, slot);
   const session = sessions.get(key) ?? sessions.get(String(userId));
   if (session?.socket) {
+    try { await Promise.race([session.socket.logout(), new Promise((r) => setTimeout(r, 3000))]); } catch {}
     try { session.socket.ws?.close(); } catch {}
-    try { await session.socket.logout(); } catch {}
   }
-  sessions.delete(key);
-
-  const authDir = getAuthDir(key);
-  try { fs.rmSync(authDir, { recursive: true, force: true }); } catch {}
-
-  await updateSupabaseStatus(key, false);
+  await clearAuthState(key);
 
   res.json({ success: true });
 });

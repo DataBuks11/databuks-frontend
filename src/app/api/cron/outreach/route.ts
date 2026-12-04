@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 120;
 
@@ -11,14 +12,7 @@ function adminClient() {
 }
 
 export async function GET(request: NextRequest) {
-  const expectedKey =
-    process.env.CRON_SECRET || process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
-  const providedKey =
-    request.headers.get("x-api-key") ??
-    (request.headers.get("authorization")?.startsWith("Bearer ")
-      ? request.headers.get("authorization")?.slice(7)
-      : null);
-  if (providedKey !== expectedKey) {
+  if (!isAuthorizedInternalRequest(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

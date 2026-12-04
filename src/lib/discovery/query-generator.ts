@@ -195,6 +195,40 @@ function extractShortLocation(location: string): string {
   return parts[0] || location.trim();
 }
 
+const INSTITUTION_WORDS = /\b(college|university|institute|school|academy|polytechnic|engineering|management|admissions?|education|b\.?tech|m\.?tech|mba|mca)\b/i;
+const GENERIC_HUMAN_AUDIENCE = /\b(prospective students?|students?|parents?|applicants?|aspirants?|candidates?|learners?|job\s?seekers?)\b/i;
+
+function isEducationalContext(input: QueryGeneratorInput): boolean {
+  const blob = [
+    input.business_name ?? "",
+    ...(input.industries ?? []),
+    ...input.services.map((s) => `${s.name} ${s.description ?? ""}`),
+    ...input.target_audience.map((a) => `${a.segment} ${a.description ?? ""}`),
+    ...(input.content_themes ?? []).map((t) => `${t.title} ${t.description ?? ""}`),
+  ].join(" ");
+  return INSTITUTION_WORDS.test(blob);
+}
+
+/**
+ * Strip redundant trailing location phrases ("in Nagpur", ", India") and overly long
+ * qualifiers so queries never duplicate the city ("hotels in nagpur in Nagpur").
+ */
+function sanitizeCustomerType(rawSegment: string, locations: string[]): string {
+  let clean = rawSegment.trim();
+  clean = clean.replace(/\s+(?:in|near|at|across|around)\s+[a-z\s,]+$/i, "").trim();
+  for (const loc of locations) {
+    const city = extractShortLocation(loc);
+    if (city && city.length >= 3) {
+      clean = clean.replace(new RegExp(`\\b${city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi"), "").trim();
+    }
+  }
+  clean = clean.replace(/[,.\-]+$/, "").replace(/\s+/g, " ").trim();
+  if (clean.length > 55) {
+    clean = clean.split(/\s+/).slice(0, 5).join(" ");
+  }
+  return clean.toLowerCase();
+}
+
 /** Normalize a query for deduplication */
 function normalizeQueryForDedup(q: string): string {
   return q
@@ -432,11 +466,29 @@ export function generateDiscoveryQueries(
   maxQueries: number = 30,
   scopes: GeoScope[] = ["LOCAL"]
 ): DiscoveryQuery[] {
+  const rawLocationsEarly = input.locations.map((l) => String(l ?? "").trim()).filter(Boolean);
+  const eduContext = isEducationalContext(input);
+
   // ─── Extract customer types from target audience ─────────────────────────
   const customerTypes: string[] = [];
+  const addCustomerType = (val: string) => {
+    const normalized = val.trim().toLowerCase();
+    if (normalized && normalized.length >= 2 && !customerTypes.includes(normalized)) {
+      customerTypes.push(normalized);
+    }
+  };
   for (const audience of input.target_audience) {
     const segment = audience.segment.trim();
-    if (segment) customerTypes.push(segment.toLowerCase());
+    if (!segment) continue;
+    if (eduContext && GENERIC_HUMAN_AUDIENCE.test(segment)) {
+      addCustomerType("junior science colleges");
+      addCustomerType("engineering coaching institutes");
+      addCustomerType("diploma polytechnic colleges");
+      addCustomerType("IT companies");
+      continue;
+    }
+    const sanitized = sanitizeCustomerType(segment, rawLocationsEarly);
+    if (sanitized) addCustomerType(sanitized);
     if (audience.description) {
       // Extract business-type keywords from descriptions — covers retail,
       // hospitality, healthcare, education, services and more so every
@@ -446,9 +498,7 @@ export function generateDiscoveryQueries(
       );
       if (businessTypes) {
         for (const bt of businessTypes) {
-          if (!customerTypes.includes(bt.toLowerCase())) {
-            customerTypes.push(bt.toLowerCase());
-          }
+          addCustomerType(bt);
         }
       }
     }

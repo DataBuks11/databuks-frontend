@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { processIncomingWhatsAppMessage } from "@/lib/ai/whatsapp/engine";
+import { getBaileysApiKey, isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 60;
 
@@ -16,9 +17,7 @@ function adminClient() {
 }
 
 export async function POST(request: NextRequest) {
-  const expectedKey = process.env.BAILEYS_API_KEY || "dev-key";
-  const providedKey = request.headers.get("x-api-key");
-  if (providedKey !== expectedKey) {
+  if (!isAuthorizedInternalRequest(request, ["BAILEYS_API_KEY"])) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -408,7 +407,7 @@ export async function POST(request: NextRequest) {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-api-key": expectedKey,
+            "x-api-key": getBaileysApiKey(),
           },
           body: JSON.stringify(backgroundBody),
           signal: controller.signal,

@@ -111,7 +111,12 @@ export const linkedinAdapter: SocialProviderAdapter = {
   async syncRecentEvents(accountId: string, entityId?: string, limit?: number): Promise<SocialEventInput[]> {
     // Only attempt if we have a connected account
     const tools = await discoverLinkedInTools(accountId);
-    const readPostsTool = findTool(tools, ["LINKEDIN_GET_USER_POSTS", "LINKEDIN_LIST_POSTS", "LINKEDIN_GET_FEED"]);
+    const readPostsTool = findTool(tools, [
+      "LINKEDIN_GET_POST_CONTENT",
+      "LINKEDIN_GET_USER_POSTS",
+      "LINKEDIN_LIST_POSTS",
+      "LINKEDIN_GET_FEED",
+    ]);
 
     if (!readPostsTool) {
       // Cannot sync — tool not available
@@ -177,12 +182,22 @@ export const linkedinAdapter: SocialProviderAdapter = {
     switch (action.actionType) {
       case "PUBLISH":
       case "PUBLISH_POST":
-        toolSlug = findTool(tools, ["LINKEDIN_CREATE_POST", "LINKEDIN_PUBLISH_POST"]);
+        toolSlug = findTool(tools, [
+          "LINKEDIN_CREATE_LINKED_IN_POST",
+          "LINKEDIN_CREATE_ARTICLE_OR_URL_SHARE",
+          "LINKEDIN_CREATE_VIDEO_POST",
+          "LINKEDIN_CREATE_POST",
+          "LINKEDIN_PUBLISH_POST",
+        ]);
         instruction = `Create a LinkedIn post: "${action.content ?? ""}"`;
         break;
       case "COMMENT_REPLY":
       case "CREATE_COMMENT":
-        toolSlug = findTool(tools, ["LINKEDIN_CREATE_COMMENT", "LINKEDIN_REPLY_COMMENT"]);
+        toolSlug = findTool(tools, [
+          "LINKEDIN_CREATE_COMMENT_ON_POST",
+          "LINKEDIN_CREATE_COMMENT",
+          "LINKEDIN_REPLY_COMMENT",
+        ]);
         instruction = `Reply to LinkedIn comment ${action.targetId ?? ""}: "${action.content ?? ""}"`;
         break;
       case "SEND_MESSAGE":
@@ -190,11 +205,19 @@ export const linkedinAdapter: SocialProviderAdapter = {
         instruction = `Send a LinkedIn message to ${action.targetId ?? ""}: "${action.content ?? ""}"`;
         break;
       case "READ_POSTS":
-        toolSlug = findTool(tools, ["LINKEDIN_GET_USER_POSTS", "LINKEDIN_LIST_POSTS"]);
+        toolSlug = findTool(tools, [
+          "LINKEDIN_GET_POST_CONTENT",
+          "LINKEDIN_GET_USER_POSTS",
+          "LINKEDIN_LIST_POSTS",
+        ]);
         instruction = "List my recent LinkedIn posts";
         break;
       case "READ_COMMENTS":
-        toolSlug = findTool(tools, ["LINKEDIN_GET_COMMENTS", "LINKEDIN_LIST_COMMENTS"]);
+        toolSlug = findTool(tools, [
+          "LINKEDIN_LIST_REACTIONS",
+          "LINKEDIN_GET_COMMENTS",
+          "LINKEDIN_LIST_COMMENTS",
+        ]);
         instruction = `Get comments on LinkedIn post ${action.targetId ?? ""}`;
         break;
       default:

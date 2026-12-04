@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { runWebsiteScan } from "@/lib/ai/website-scanner/scanner";
 import { normalizeUrl } from "@/lib/ai/website-scanner/crawler";
+import { getCrawlerServiceKey } from "@/lib/auth/internal";
 
 export const maxDuration = 60;
 
@@ -64,12 +65,12 @@ export async function POST(request: NextRequest) {
 
     const crawlerServiceUrl = process.env.CRAWLER_SERVICE_URL;
     if (crawlerServiceUrl) {
-      const crawlerKey = process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
+      const crawlerKey = getCrawlerServiceKey();
       // Optional deep-scan overrides (dashboard "Deep scan" mode): capped so
       // a giant site can't run forever. Defaults = fast scan (~2 min):
       // priority-ordered pages first, so SMB sites still complete fully.
       const reqPages = Math.min(Math.max(parseInt(body.max_pages ?? "", 10) || 0, 0), 2000) || Number(process.env.WEBSITE_MAX_PAGES ?? 24);
-      const reqBudget = Math.min(Math.max(parseInt(body.time_budget_s ?? "", 10) || 0, 0), 7200) || Number(process.env.WEBSITE_CRAWL_BUDGET_S ?? 60);
+      const reqBudget = Math.min(Math.max(parseInt(body.time_budget_s ?? "", 10) || 0, 0), 7200) || Number(process.env.WEBSITE_CRAWL_BUDGET_S ?? 75);
       // Use AbortController to cap the crawler trigger call at 10s so this
       // function returns 202 quickly and the dashboard polling can start.
       const controller = new AbortController();

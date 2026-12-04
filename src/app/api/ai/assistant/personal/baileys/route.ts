@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { getBaileysApiKey } from "@/lib/auth/internal";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -39,7 +40,7 @@ function personalScope(userId: string): string {
 function baileysHeaders() {
   return {
     "Content-Type": "application/json",
-    "x-api-key": process.env.BAILEYS_API_KEY || "dev-key",
+    "x-api-key": getBaileysApiKey(),
   };
 }
 
@@ -63,7 +64,10 @@ export async function GET(request: NextRequest) {
       });
       if (!res.ok) {
         const t = await res.text().catch(() => "");
-        return NextResponse.json({ ok: false, error: `baileys ${res.status}: ${t.slice(0, 200)}` }, { status: res.status });
+        const friendly = res.status === 404 && /application not found/i.test(t)
+          ? "WhatsApp server offline on Railway (404 Application not found)"
+          : `baileys ${res.status}: ${t.slice(0, 180)}`;
+        return NextResponse.json({ ok: false, error: friendly }, { status: res.status });
       }
       const data = await res.json();
       return NextResponse.json({ ok: true, qr: data?.qrCode ?? null, connected: data?.connected ?? false });
@@ -130,10 +134,10 @@ export async function POST(request: NextRequest) {
       const res = await fetch(`${base.replace(/\/+$/, "")}/disconnect`, {
         method: "POST",
         headers: baileysHeaders(),
-        body: JSON.stringify({ userId: scope }),
+        body: JSON.stringify({ userId: scope, slot: "personal" }),
       });
       const data = await res.json().catch(() => ({}));
-      return NextResponse.json({ ok: res.ok, error: res.ok ? null : String(data?.error ?? "disconnect failed").slice(0, 200) });
+      return NextResponse.json({ ok: res.ok, error: res.ok ? null : String(data?.message ?? data?.error ?? "disconnect failed").slice(0, 200) }, { status: res.ok ? 200 : res.status });
     }
     return NextResponse.json({ error: "unknown action" }, { status: 400 });
   } catch (err: any) {

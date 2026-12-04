@@ -198,17 +198,31 @@ async function verifyLinkedInCapabilities(
     const tools = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
     const toolSlugs = new Set(tools.map((t: any) => (t?.slug ?? t?.name ?? "").toUpperCase()));
 
-    // Map known LinkedIn tool slugs to capabilities
+    // Map real Composio LinkedIn toolkit slugs to capabilities (keep legacy aliases too)
     const verified: SocialCapabilities = {
       ...base,
-      can_read_posts: toolSlugs.has("LINKEDIN_GET_USER_POSTS") || toolSlugs.has("LINKEDIN_LIST_POSTS"),
-      can_publish: toolSlugs.has("LINKEDIN_CREATE_POST") || toolSlugs.has("LINKEDIN_PUBLISH_POST"),
-      can_read_comments: toolSlugs.has("LINKEDIN_GET_COMMENTS") || toolSlugs.has("LINKEDIN_LIST_COMMENTS"),
-      can_reply_comments: toolSlugs.has("LINKEDIN_CREATE_COMMENT") || toolSlugs.has("LINKEDIN_REPLY_COMMENT"),
+      can_read_posts:
+        toolSlugs.has("LINKEDIN_GET_POST_CONTENT") ||
+        toolSlugs.has("LINKEDIN_GET_USER_POSTS") ||
+        toolSlugs.has("LINKEDIN_LIST_POSTS"),
+      can_publish:
+        toolSlugs.has("LINKEDIN_CREATE_LINKED_IN_POST") ||
+        toolSlugs.has("LINKEDIN_CREATE_ARTICLE_OR_URL_SHARE") ||
+        toolSlugs.has("LINKEDIN_CREATE_VIDEO_POST") ||
+        toolSlugs.has("LINKEDIN_CREATE_POST") ||
+        toolSlugs.has("LINKEDIN_PUBLISH_POST"),
+      can_read_comments:
+        toolSlugs.has("LINKEDIN_LIST_REACTIONS") ||
+        toolSlugs.has("LINKEDIN_GET_COMMENTS") ||
+        toolSlugs.has("LINKEDIN_LIST_COMMENTS"),
+      can_reply_comments:
+        toolSlugs.has("LINKEDIN_CREATE_COMMENT_ON_POST") ||
+        toolSlugs.has("LINKEDIN_CREATE_COMMENT") ||
+        toolSlugs.has("LINKEDIN_REPLY_COMMENT"),
       can_read_messages: toolSlugs.has("LINKEDIN_GET_MESSAGES") || toolSlugs.has("LINKEDIN_LIST_MESSAGES"),
       can_send_messages: toolSlugs.has("LINKEDIN_SEND_MESSAGE"),
       can_search_discovery: toolSlugs.has("LINKEDIN_SEARCH_POSTS") || toolSlugs.has("LINKEDIN_SEARCH"),
-      can_read_media: false,
+      can_read_media: toolSlugs.has("LINKEDIN_GET_IMAGES") || toolSlugs.has("LINKEDIN_GET_VIDEOS"),
       capability_status: "AVAILABLE",
       permissions: Array.from(toolSlugs) as string[],
     };

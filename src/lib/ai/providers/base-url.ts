@@ -169,8 +169,8 @@ export interface ChatCompletionParams {
   user: string;
   temperature?: number;
   maxTokens?: number;
-  /** OpenRouter reasoning effort control — low = much faster for simple tasks */
-  reasoningEffort?: "low" | "medium" | "high";
+  /** Reasoning effort control ("none" disables extra reasoning budget) */
+  reasoningEffort?: "none" | "low" | "medium" | "high";
   /** Hard abort timeout in ms. Default 90s, max 5min, min 5s. */
   timeoutMs?: number;
   providerLabel: string;

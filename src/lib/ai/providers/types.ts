@@ -3,8 +3,8 @@ export interface AiCompletionInput {
   user: string;
   temperature?: number;
   maxTokens?: number;
-  /** Lower reasoning effort = faster responses (real-time chat tasks) */
-  reasoningEffort?: "low" | "medium" | "high";
+  /** Reasoning effort control ("none" skips thinking tokens for fast JSON/chat) */
+  reasoningEffort?: "none" | "low" | "medium" | "high";
   /** Hard timeout in ms. The provider will abort the HTTP request after this. */
   timeoutMs?: number;
   /** Max LLM attempts (default 2). Use 1 for latency-critical paths where a

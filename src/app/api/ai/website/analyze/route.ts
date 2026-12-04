@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { finalizeScanFromStoredPages } from "@/lib/ai/website-scanner/scanner";
+import { isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 300;
 
@@ -13,9 +14,7 @@ function adminClient() {
 }
 
 export async function POST(request: NextRequest) {
-  const expectedKey = process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
-  const providedKey = request.headers.get("x-api-key");
-  if (providedKey !== expectedKey) {
+  if (!isAuthorizedInternalRequest(request, ["CRAWLER_SERVICE_KEY", "BAILEYS_API_KEY"])) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

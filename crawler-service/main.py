@@ -1,4 +1,4 @@
-﻿"""DataBuks crawler service - Crawl4AI/Playwright based public website crawling.
+"""DataBuks crawler service - Crawl4AI/Playwright based public website crawling.
 
 Renders JS-heavy pages with Playwright, extracts clean evidence, persists
 per-page rows to Supabase, then calls back to the Next.js API which runs
@@ -583,10 +583,8 @@ async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
     scan_id = payload.scan_id
     user_id = payload.user_id
     started = time.time()
-    # Explicit per-request budget wins; env default keeps old behavior sane.
-    # Default 150s caps even giant sites (google.com scale) to a fast,
-    # priority-ordered pass instead of open-ended crawling.
-    timeout_s = float(payload.time_budget_s or os.environ.get("CRAWL_TIMEOUT_S", "150"))
+    # Explicit per-request budget wins; env default keeps total scan under ~3 min.
+    timeout_s = float(payload.time_budget_s or os.environ.get("CRAWL_TIMEOUT_S", "105"))
 
     await update_scan(sb, scan_id, {"status": "SCANNING", "updated_at": now_iso()})
 
@@ -730,7 +728,7 @@ async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
             pending = queue[index:]
             pending.sort(key=lambda item: item.get("priority", 30), reverse=True)
             queue[index:] = pending
-        batch = queue[index : index + 3]
+        batch = queue[index : index + 6]
         index += len(batch)
         results = await asyncio.gather(*[process_item(item) for item in batch])
         for result in results:
@@ -749,6 +747,15 @@ async def _run_crawl_inner(payload: CrawlRequest, sb: Any, base: str) -> None:
                     if ASSET_EXTENSIONS.search(parsed.path) or PDF_EXTENSION.search(parsed.path):
                         continue
                     queue.append({"url": normalized, "depth": result.get("_depth", 1) + 1, "priority": page_priority(normalized), "source": "links"})
+        await update_scan(
+            sb,
+            scan_id,
+            {
+                "pages_scanned": crawled_rows,
+                "pages_discovered": len(queue),
+                "updated_at": now_iso(),
+            },
+        )
 
     if shared_crawler is not None:
         try:

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { getBaileysApiKey, isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 300;
 
@@ -27,15 +28,7 @@ function adminClient() {
 }
 
 function authorized(request: NextRequest): boolean {
-  const expectedKey =
-    process.env.CRON_SECRET || process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
-  const baileysKey = process.env.BAILEYS_API_KEY || "";
-  const providedKey =
-    request.headers.get("x-api-key") ??
-    (request.headers.get("authorization")?.startsWith("Bearer ")
-      ? request.headers.get("authorization")?.slice(7)
-      : null);
-  return providedKey === expectedKey || (baileysKey !== "" && providedKey === baileysKey);
+  return isAuthorizedInternalRequest(request);
 }
 
 export async function GET(request: NextRequest) {
@@ -86,7 +79,7 @@ async function run(request: NextRequest) {
     } = { users_processed: 0, total_posts: 0, total_pushed: 0, total_failed: 0, details: [] };
 
     const baseUrl = process.env.BAILEYS_SERVER_URL;
-    const apiKey = process.env.BAILEYS_API_KEY || "dev-key";
+    const apiKey = getBaileysApiKey();
 
     for (const userId of userIds) {
       try {

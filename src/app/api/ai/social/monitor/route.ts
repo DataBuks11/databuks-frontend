@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getAdapterForProvider } from "@/lib/social/adapters/registry";
 import { processSocialEvent } from "@/lib/social/processor";
+import { isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 120;
 
@@ -14,26 +15,14 @@ function adminClient() {
 }
 
 export async function GET(request: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization") ?? "";
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (!cronSecret && auth !== `Bearer ${process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key"}`) {
+  if (!isAuthorizedInternalRequest(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   return NextResponse.json({ ok: true, note: "Use POST for monitoring runs" });
 }
 
 export async function POST(request: NextRequest) {
-  const expectedKey =
-    process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
-  const providedKey =
-    request.headers.get("x-api-key") ??
-    (request.headers.get("authorization")?.startsWith("Bearer ")
-      ? request.headers.get("authorization")?.slice(7)
-      : null);
-  if (providedKey !== expectedKey) {
+  if (!isAuthorizedInternalRequest(request, ["SOCIAL_MONITOR_KEY", "CRAWLER_SERVICE_KEY", "BAILEYS_API_KEY", "CRON_SECRET"])) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

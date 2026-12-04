@@ -131,12 +131,112 @@ export function extractHeadingsFromText(text: string): string[] {
   return headings;
 }
 
+function cleanMarkdownNoise(input: string): string {
+  return String(input ?? "")
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function cleanItemName(str: string): string {
-  return str
+  return cleanMarkdownNoise(str)
     .replace(/^[-*•\d.)\s]+/, "")
     .replace(/:.*$/, "")
     .trim()
     .slice(0, 100);
+}
+
+const GENERIC_TITLES = /^(home|homepage|index|welcome|about|about us|services|products|pricing|contact|contact us|blog|careers|login|sign in|dashboard)$/i;
+
+function normalizeExtractedPhone(raw: string): string | null {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  const digits = cleaned.replace(/[^\d]/g, "");
+  if (digits.length < 10 || digits.length > 13) return null;
+  const hasSeparator = /[+\s().-]/.test(cleaned.slice(1)) || cleaned.startsWith("+");
+  const isIndianMobile = digits.length === 10 && /^[6-9]/.test(digits);
+  const isIndianWithCountry = digits.length === 12 && digits.startsWith("91") && /^[6-9]/.test(digits.slice(2));
+  if (!hasSeparator && !isIndianMobile && !isIndianWithCountry) return null;
+  return cleaned.slice(0, 40);
+}
+
+function extractContactsAndLocations(
+  pages: CorpusPage[],
+  extraInfo: { emails?: string[]; phones?: string[] } = {}
+): { email: string | null; phone: string | null; address: string | null; locations: string[]; contactSourceUrl: string | null } {
+  const emails: string[] = [...(extraInfo.emails ?? [])].filter((e) => !/\.(png|jpg|jpeg|svg|webp|css|js)$/i.test(e));
+  const phones: string[] = [...(extraInfo.phones ?? [])].map(normalizeExtractedPhone).filter((p): p is string => !!p);
+  const locations: string[] = [];
+  let address: string | null = null;
+  let contactSourceUrl: string | null = null;
+
+  const CITY_HUBS = [
+    "Nagpur", "Pune", "Mumbai", "Delhi", "New Delhi", "Bengaluru", "Bangalore",
+    "Hyderabad", "Chennai", "Ahmedabad", "Kolkata", "Indore", "Jaipur",
+    "Noida", "Gurugram", "Thane", "Amravati", "Wardha", "Nashik", "Surat", "India",
+  ];
+
+  const sorted = [...pages].sort((a, b) => {
+    const aIsContact = /contact|reach|location|campus|about/i.test(a.url) ? 1 : 0;
+    const bIsContact = /contact|reach|location|campus|about/i.test(b.url) ? 1 : 0;
+    return bIsContact - aIsContact;
+  });
+
+  for (const page of sorted.slice(0, 20)) {
+    const rawText = `${page.title ?? ""}\n${page.text ?? ""}`;
+    if (emails.length === 0) {
+      const mEmails = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+      for (const em of mEmails) {
+        if (!/\.(png|jpg|jpeg|svg|webp|css|js)$/i.test(em) && !emails.includes(em.toLowerCase())) {
+          emails.push(em.toLowerCase());
+          contactSourceUrl = contactSourceUrl ?? page.url;
+        }
+      }
+    }
+    if (phones.length === 0) {
+      const mPhones = rawText.match(/(?:\+\d{1,3}[\s.-]?)\(?\d{2,5}\)?[\s.-]?\d{3,5}[\s.-]?\d{3,5}|\b(?:0\d{2,4}[\s.-]?\d{6,8}|[6-9]\d{9})\b/g) ?? [];
+      for (const ph of mPhones) {
+        const norm = normalizeExtractedPhone(ph);
+        if (norm && !phones.includes(norm)) {
+          phones.push(norm);
+          contactSourceUrl = contactSourceUrl ?? page.url;
+        }
+      }
+    }
+    if (!address) {
+      const footerMatch = rawText.match(/\[FOOTER & ADDRESS\]\s*([^\n]+)/i);
+      const addrPattern = rawText.match(/\b((?:Plot\s+No\.?|Campus|MIDC|Gate\s+No\.?|\d{1,4}[,/]?\s+[A-Z])[A-Za-z0-9,.\-/&\s]{8,140}?(?:Nagpur|Pune|Mumbai|Delhi|Bangalore|Bengaluru|Hyderabad|Chennai|Road|Marg|Hingna|Wadi|Nagar|Maharashtra|India|\d{6})(?:[,\s\-]+\d{6})?)\b/i);
+      const candidate = cleanMarkdownNoise(footerMatch?.[1] ?? addrPattern?.[1] ?? "");
+      if (
+        candidate.length >= 15 &&
+        candidate.length <= 220 &&
+        /\d|road|marg|campus|midc|nagar|hingna|wadi|street|lane|sector|plot|phase/i.test(candidate)
+      ) {
+        address = candidate;
+        contactSourceUrl = contactSourceUrl ?? page.url;
+      }
+    }
+    for (const city of CITY_HUBS) {
+      if (new RegExp(`\\b${city}\\b`, "i").test(rawText) && !locations.includes(city)) {
+        locations.push(city);
+      }
+    }
+  }
+
+  return {
+    email: emails[0] ?? null,
+    phone: phones[0] ?? null,
+    address,
+    locations: locations.slice(0, 8),
+    contactSourceUrl: contactSourceUrl ?? pages[0]?.url ?? null,
+  };
+}
+
+function isEducationSite(pages: CorpusPage[], combinedText: string): boolean {
+  if (pages.some((p) => p.page_type === "education")) return true;
+  return /\b(college of engineering|university|b\.?\s?tech|m\.?\s?tech|aicte|naac|admissions|academic programs|department of computer|polytechnic)\b/i.test(combinedText);
 }
 
 function synthesizeFromFacts(
@@ -147,104 +247,138 @@ function synthesizeFromFacts(
   extraInfo: { emails?: string[]; phones?: string[]; reason?: string } = {}
 ): Record<string, any> {
   const byCategory = (cat: string) => facts.filter((f) => f.category === cat);
+  const combinedCorpusText = pages.slice(0, 12).map((p) => `${p.title} ${p.text}`).join("\n");
+  const eduSite = siteType === "education" || isEducationSite(pages, combinedCorpusText);
+  const contact = extractContactsAndLocations(pages, extraInfo);
 
   let businessName: string | null = null;
-  const nameFact = byCategory("business_name")[0];
-  if (nameFact && nameFact.fact) {
-    businessName = String(nameFact.fact).trim();
-  } else if (pages[0]?.title) {
-    const raw = pages[0].title.split(/[|\-–—]/)[0].trim();
-    if (raw.length >= 2 && raw.length <= 80) businessName = raw;
+  const cleanBizLabel = (raw: string) =>
+    cleanMarkdownNoise(raw)
+      .replace(/^(?:the\s+)?(?:business|company|organization|institution)\s+name\s+(?:is|:)\s*/i, "")
+      .trim()
+      .slice(0, 120);
+  const nameFact = byCategory("business_name").find((f) => f?.fact && !GENERIC_TITLES.test(String(f.fact).trim()));
+  if (nameFact) {
+    businessName = cleanBizLabel(String(nameFact.fact));
+  }
+  if (!businessName) {
+    for (const p of pages.slice(0, 5)) {
+      const ldMatch = (p.text || "").match(/"name"\s*:\s*"([^"]{3,100})"/);
+      if (ldMatch && !GENERIC_TITLES.test(ldMatch[1].trim())) {
+        businessName = cleanBizLabel(ldMatch[1]);
+        break;
+      }
+      const parts = String(p.title ?? "").split(/[|\-–—]/).map((s) => s.trim()).filter((s) => s.length >= 2 && s.length <= 85 && !GENERIC_TITLES.test(s));
+      if (parts.length > 0) {
+        const brandCandidate = parts.find((part) => !/^best\s+/i.test(part)) ?? parts[parts.length - 1];
+        businessName = cleanBizLabel(brandCandidate);
+        break;
+      }
+    }
   }
   if (!businessName && pages[0]?.url) {
     try {
       const host = new URL(pages[0].url).hostname.replace(/^www\./, "");
-      businessName = host.split(".")[0].toUpperCase();
+      const root = host.split(".")[0];
+      businessName = root.charAt(0).toUpperCase() + root.slice(1);
     } catch {}
   }
 
   let tagline: string | null = null;
   const tagFact = byCategory("tagline")[0] || byCategory("value_proposition")[0];
   if (tagFact && tagFact.fact) {
-    tagline = String(tagFact.fact).trim().slice(0, 300);
-  } else if (pages[0]?.title && pages[0].title.includes("|")) {
-    tagline = pages[0].title.split("|").slice(1).join(" ").trim().slice(0, 300);
+    tagline = cleanMarkdownNoise(String(tagFact.fact)).slice(0, 260);
+  } else if (pages[0]?.title && /[|\-–—]/.test(pages[0].title)) {
+    const parts = pages[0].title.split(/[|\-–—]/).map((s) => s.trim()).filter(Boolean);
+    const alt = parts.find((p) => p.toLowerCase() !== (businessName ?? "").toLowerCase() && !GENERIC_TITLES.test(p));
+    if (alt) tagline = alt.slice(0, 260);
+  }
+  if (!tagline && pages[0]?.headings?.length) {
+    const cleanH = pages[0].headings.map(cleanMarkdownNoise).find((h) => h.length >= 12 && h.length <= 140 && !GENERIC_TITLES.test(h));
+    if (cleanH) tagline = cleanH;
   }
 
   let overview: string | null = null;
   const overviewFact = byCategory("overview")[0] || byCategory("description")[0];
   if (overviewFact && overviewFact.fact) {
-    overview = String(overviewFact.fact).trim();
-  } else {
-    const cleanP = pages[0]?.text
-      ?.split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 50 && !/copyright|cookie|rights reserved/i.test(l))[0];
-    overview = cleanP
-      ? cleanP.slice(0, 600)
-      : `${businessName || "The business"} provides comprehensive products, solutions, and services.`;
+    overview = cleanMarkdownNoise(String(overviewFact.fact)).slice(0, 1200);
+  }
+  if (!overview || overview.length < 40) {
+    const cleanSentences: string[] = [];
+    for (const p of pages.slice(0, 6)) {
+      const cleaned = cleanMarkdownNoise(p.text || "");
+      const chunks = cleaned
+        .split(/(?<=[.!?])\s+|\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 45 && s.length <= 360 && !/\[STRUCTURED DATA\]|\[FOOTER|copyright|cookie|all rights reserved/i.test(s) && !/^https?:\/\//i.test(s));
+      for (const c of chunks) {
+        if (!cleanSentences.includes(c)) cleanSentences.push(c);
+        if (cleanSentences.length >= 3) break;
+      }
+      if (cleanSentences.length >= 3) break;
+    }
+    overview = cleanSentences.length > 0
+      ? cleanSentences.join(" ").slice(0, 1200)
+      : `${businessName || "The organization"} provides ${eduSite ? "academic degree programs, research, and student placement services" : "specialized products and services"} for its target audience.`;
   }
 
-  const serviceFacts = byCategory("service");
-  let services = serviceFacts.map((f) => ({
+  let services = byCategory("service").map((f) => ({
     name: cleanItemName(String(f.fact)),
-    description: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    description: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     source_url: f.source_url || pages[0]?.url || null,
-    evidence: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    evidence: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     confidence: typeof f.confidence === "number" ? f.confidence : 0.85,
-  })).filter((s) => s.name.length >= 2);
+  })).filter((s) => s.name.length >= 2 && !GENERIC_TITLES.test(s.name));
 
-  const productFacts = [...byCategory("product"), ...byCategory("feature")];
-  let products = productFacts.map((f) => ({
+  let products = [...byCategory("product"), ...byCategory("feature")].map((f) => ({
     name: cleanItemName(String(f.fact)),
-    description: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    description: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     source_url: f.source_url || pages[0]?.url || null,
-    evidence: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    evidence: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     confidence: typeof f.confidence === "number" ? f.confidence : 0.85,
-  })).filter((p) => p.name.length >= 2);
+  })).filter((p) => p.name.length >= 2 && !GENERIC_TITLES.test(p.name));
 
-  // Fallback extraction from page content if services or products are empty
   if (services.length === 0 || products.length === 0) {
-    const extractedOfferings: { name: string; description: string; source_url: string }[] = [];
-    for (const page of pages.slice(0, 15)) {
-      const lines = (page.text || "").split("\n").map((l) => l.trim()).filter((l) => l.length > 3 && l.length < 80);
-      for (const line of lines) {
-        if (/engineering|management|technology|consulting|compliance|e-invoic|gst|solution|software|course|degree|b\.tech|m\.tech|mba|mca|training|audit|portal|api|erp|cloud|security/i.test(line)) {
-          if (!extractedOfferings.some((o) => o.name.toLowerCase() === line.toLowerCase())) {
-            extractedOfferings.push({
-              name: line.slice(0, 80),
-              description: `Identified from ${page.title || page.url}`,
-              source_url: page.url,
-            });
-          }
-        }
+    const extractedOfferings: { name: string; description: string; source_url: string; isProduct: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const page of pages.slice(0, 20)) {
+      const candidates = [...(page.headings ?? []), ...cleanMarkdownNoise(page.text || "").split(/[.\n|]/)];
+      for (const raw of candidates) {
+        const line = cleanItemName(raw);
+        if (line.length < 5 || line.length > 85 || GENERIC_TITLES.test(line)) continue;
+        if (!/engineering|management|technology|consulting|compliance|e-invoic|gst|solution|software|website|automation|course|program|degree|b\.?tech|m\.?tech|mba|mca|diploma|ph\.?d|training|placement|research|audit|portal|api|erp|cloud|security|ai|agent|app/i.test(line)) continue;
+        const key = line.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const isProduct = /b\.?tech|m\.?tech|mba|mca|diploma|ph\.?d|program|course|platform|software|portal|erp|agent|product|suite|app/i.test(line);
+        extractedOfferings.push({
+          name: line,
+          description: `Identified from ${cleanMarkdownNoise(page.title || "") || page.url}`.slice(0, 300),
+          source_url: page.url,
+          isProduct,
+        });
       }
     }
-
-    if (services.length === 0 && extractedOfferings.length > 0) {
-      services = extractedOfferings.slice(0, 8).map((o) => ({
+    if (services.length === 0) {
+      const svcPool = extractedOfferings.filter((o) => !o.isProduct);
+      const sourcePool = svcPool.length > 0 ? svcPool : extractedOfferings;
+      services = sourcePool.slice(0, 8).map((o) => ({
         name: o.name,
         description: o.description,
         source_url: o.source_url,
         evidence: o.name,
-        confidence: 0.8,
+        confidence: 0.78,
       }));
     }
-    if (products.length === 0 && extractedOfferings.length > 8) {
-      products = extractedOfferings.slice(8, 16).map((o) => ({
+    if (products.length === 0) {
+      const prodPool = extractedOfferings.filter((o) => o.isProduct);
+      const fallbackPool = prodPool.length > 0 ? prodPool : extractedOfferings.slice(0, 6);
+      products = fallbackPool.slice(0, 8).map((o) => ({
         name: o.name,
         description: o.description,
         source_url: o.source_url,
         evidence: o.name,
-        confidence: 0.8,
-      }));
-    } else if (products.length === 0 && services.length > 0) {
-      products = services.slice(0, 4).map((s) => ({
-        name: `${s.name} Solution`,
-        description: s.description,
-        source_url: s.source_url,
-        evidence: s.evidence,
-        confidence: 0.75,
+        confidence: 0.78,
       }));
     }
   }
@@ -252,25 +386,25 @@ function synthesizeFromFacts(
   const customerFacts = [...byCategory("target_customer"), ...byCategory("icp_signal")];
   let targetCustomers = customerFacts.map((f) => ({
     segment: cleanItemName(String(f.fact)),
-    description: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    description: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     pain_points: [] as string[],
     source_url: f.source_url || pages[0]?.url || null,
-    evidence: (f.evidence_quote || f.fact || "").toString().slice(0, 500) || null,
+    evidence: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 400) || null,
     confidence: typeof f.confidence === "number" ? f.confidence : 0.85,
   })).filter((c) => c.segment.length >= 2);
 
   if (targetCustomers.length === 0) {
-    if (siteType === "education" || /college|university|school|institute/i.test(businessName || "")) {
+    if (eduSite) {
       targetCustomers = [
-        { segment: "Prospective Students & Parents", description: "Individuals seeking undergraduate and postgraduate engineering and professional degrees", pain_points: ["Quality education", "Campus placement"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
-        { segment: "Research Scholars & Faculty", description: "Academics pursuing research, publications, and innovation", pain_points: ["Advanced labs", "Research funding"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.8 },
-        { segment: "Corporate Recruiters & Placement Partners", description: "Organizations seeking skilled engineering and management talent", pain_points: ["Industry-ready talent", "Streamlined hiring"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
+        { segment: "Prospective Undergraduate & Postgraduate Students", description: "Students seeking Engineering, Management, Computer Applications, and Diploma admissions", pain_points: ["Career-ready curriculum", "Campus placement opportunities"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
+        { segment: "Research Scholars & Doctoral Candidates", description: "Academics and industry engineers pursuing Ph.D. programs and funded lab research", pain_points: ["Research labs & grants", "Publication & patent support"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.8 },
+        { segment: "Corporate Recruiters & Hiring Partners", description: "IT and core engineering companies hiring campus graduates and interns", pain_points: ["Industry-trained talent", "Streamlined campus drives"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
+        { segment: "Junior Colleges & Coaching Institutes (Feeder Network)", description: "12th-grade science colleges and entrance-exam coaching institutes guiding applicants", pain_points: ["Admission counseling clarity", "Campus visits & workshops"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.78 },
       ];
     } else {
       targetCustomers = [
-        { segment: "Enterprises & Corporate Clients", description: "Organizations requiring streamlined operations and automated compliance", pain_points: ["Process automation", "Regulatory compliance"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
-        { segment: "Finance & Operations Leaders", description: "CFOs, Finance heads, and IT leaders looking for seamless integration", pain_points: ["Cost control", "Audit accuracy"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.85 },
-        { segment: "Growing Mid-Market Businesses", description: "Companies modernizing legacy workflows with scalable technology", pain_points: ["Scalability", "Reliability"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.8 },
+        { segment: "Small & Medium Businesses (SMBs)", description: "Growing local and regional companies modernizing web presence and customer workflows", pain_points: ["Manual inquiry handling", "Lack of automated lead follow-up"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.82 },
+        { segment: "Enterprises & Operations Leaders", description: "Organizations looking for custom software, APIs, dashboards, and AI automation", pain_points: ["Disconnected tools", "High operational overhead"], source_url: pages[0]?.url || null, evidence: null, confidence: 0.82 },
       ];
     }
   }
@@ -278,71 +412,288 @@ function synthesizeFromFacts(
   const themeFacts = byCategory("content_theme");
   let contentThemes = themeFacts.map((f) => ({
     title: cleanItemName(String(f.fact)),
-    description: (f.evidence_quote || f.fact || "").toString().slice(0, 300) || null,
-    source_url: f.source_url || null,
+    description: cleanMarkdownNoise(String(f.evidence_quote || f.fact || "")).slice(0, 300) || null,
+    source_url: f.source_url || pages[0]?.url || null,
   }));
   if (contentThemes.length === 0) {
+    const seenTitles = new Set<string>();
     contentThemes = pages
-      .map((p) => p.title?.trim())
-      .filter((t): t is string => !!t && t.length > 3)
-      .slice(0, 10)
-      .map((title) => ({ title, description: null, source_url: null }));
+      .map((p) => {
+        const cleanTitle = cleanMarkdownNoise(p.title || "").split(/[|\-–—]/)[0].trim();
+        const title = GENERIC_TITLES.test(cleanTitle) || cleanTitle.length < 3
+          ? (p.headings?.[0] ? cleanMarkdownNoise(p.headings[0]) : p.page_type.replace(/_/g, " "))
+          : cleanTitle;
+        const snippet = cleanMarkdownNoise(p.text || "").slice(0, 180);
+        return { title: title.slice(0, 120), description: snippet || `Content covered on ${p.url}`, source_url: p.url };
+      })
+      .filter((t) => {
+        const k = t.title.toLowerCase();
+        if (!t.title || k.length < 3 || seenTitles.has(k)) return false;
+        seenTitles.add(k);
+        return true;
+      })
+      .slice(0, 10);
   }
 
-  const industries = byCategory("industry").map((f) => String(f.fact).slice(0, 100));
+  let industries = byCategory("industry")
+    .map((f) => cleanMarkdownNoise(String(f.fact)).slice(0, 60))
+    .filter((v) => v.length >= 2 && v.length <= 60);
   if (industries.length === 0) {
-    if (/college|university|institute|school/i.test(businessName || "")) {
-      industries.push("Higher Education", "Engineering & Technology", "Research");
-    } else if (/gst|tax|finance|invoice/i.test(overview || "")) {
-      industries.push("Financial Technology", "Enterprise Software", "Tax Compliance");
+    if (eduSite) {
+      industries = ["Higher Education", "Engineering & Technology", "Management & Computer Applications", "Academic Research"];
+    } else if (/ai|automation|software|web|app|api|crm/i.test(combinedCorpusText)) {
+      industries = ["Software & IT Services", "AI & Business Automation", "Web & Mobile Engineering"];
+    } else if (/gst|tax|finance|invoice|compliance/i.test(combinedCorpusText)) {
+      industries = ["Financial Technology", "Tax & Compliance", "Enterprise Software"];
     } else {
-      industries.push("Enterprise Solutions", "Information Technology");
+      industries = ["Professional Services", "Business Solutions"];
     }
   }
 
-  const voiceFacts = byCategory("brand_voice").map((f) => String(f.fact).slice(0, 100));
-  const brandVoice = voiceFacts.length > 0 ? voiceFacts : ["Professional", "Reliable", "Authoritative", "Forward-Thinking"];
+  let problemsSolved = byCategory("problem_solved").map((f) => ({
+    problem: cleanMarkdownNoise(String(f.fact)).slice(0, 300),
+    solution: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 350) : null,
+    source_url: f.source_url || pages[0]?.url || null,
+    evidence: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 350) : null,
+  })).filter((p) => p.problem.length >= 4);
+  if (problemsSolved.length === 0) {
+    if (eduSite) {
+      problemsSolved = [
+        { problem: "Gap between academic theory and industry engineering requirements", solution: `${businessName || "The institution"} provides hands-on labs, industry projects, and placement training`, source_url: pages[0]?.url || null, evidence: tagline || overview.slice(0, 180) },
+        { problem: "Limited access to multidisciplinary research and career pathways", solution: "Structured undergraduate, postgraduate, and Ph.D. tracks with dedicated placement support", source_url: pages[0]?.url || null, evidence: null },
+      ];
+    } else {
+      problemsSolved = services.slice(0, 3).map((s) => ({
+        problem: `Manual bottlenecks or lack of scalable capability in ${s.name}`,
+        solution: s.description || `Tailored ${s.name} delivered end-to-end`,
+        source_url: s.source_url,
+        evidence: s.evidence,
+      }));
+    }
+  }
 
-  const competitorFacts = byCategory("competitor");
-  const competitors = competitorFacts.map((f) => ({
+  let offers = byCategory("offer").map((f) => ({
     name: cleanItemName(String(f.fact)),
-    website_url: null,
-    reason: String(f.fact).slice(0, 300),
-    source_url: f.source_url || null,
-    evidence_quote: f.evidence_quote || null,
-    evidence_type: "mentioned_on_website",
-    confidence: 0.8,
-  }));
+    description: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 400) : null,
+    source_url: f.source_url || pages[0]?.url || null,
+    evidence: null as string | null,
+  })).filter((o) => o.name.length >= 2);
+  if (offers.length === 0) {
+    offers = (eduSite ? products : services).slice(0, 4).map((item) => ({
+      name: item.name,
+      description: item.description,
+      source_url: item.source_url,
+      evidence: item.evidence,
+    }));
+  }
 
-  const email = extraInfo.emails?.[0] || null;
-  const phone = extraInfo.phones?.[0] || null;
-  const contactInfo = (email || phone) ? { email, phone, address: null, source_url: pages[0]?.url || null } : null;
+  let pricing = byCategory("pricing").map((f) => ({
+    item: cleanItemName(String(f.fact)),
+    price: null as string | null,
+    source_url: f.source_url || pages[0]?.url || null,
+    evidence: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 300) : null,
+  })).filter((p) => p.item.length >= 2);
+  if (pricing.length === 0) {
+    const pricingPages = pages.filter((p) => /pric|fee|plan|package|admission/i.test(`${p.url} ${p.title}`));
+    for (const p of pricingPages.slice(0, 3)) {
+      const priceMatches = (p.text || "").match(/(?:₹|Rs\.?|INR|\$)\s?[\d,]+(?:\s*(?:\/|\-|to|per)\s*[\w\d,]+)?/gi) ?? [];
+      for (const pm of priceMatches.slice(0, 4)) {
+        pricing.push({ item: cleanMarkdownNoise(p.title || "Plan / Fee").slice(0, 80), price: pm.trim(), source_url: p.url, evidence: pm.trim() });
+      }
+    }
+    if (pricing.length === 0) {
+      const refPage = pricingPages[0] ?? pages[0];
+      pricing = [{
+        item: eduSite ? "Tuition & Program Fees" : "Custom Solution & Service Pricing",
+        price: eduSite ? "Published per program / admission inquiry" : "Custom quote based on scope",
+        source_url: refPage?.url || null,
+        evidence: refPage ? cleanMarkdownNoise(refPage.text || "").slice(0, 200) || null : null,
+      }];
+    }
+  }
+
+  const factLocations = byCategory("location").map((f) => cleanMarkdownNoise(String(f.fact)).slice(0, 120)).filter(Boolean);
+  const locations = Array.from(new Set([...factLocations, ...contact.locations])).slice(0, 10);
+
+  let caseStudies = byCategory("case_study").map((f) => ({
+    title: cleanItemName(String(f.fact)),
+    summary: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 400) : null,
+    source_url: f.source_url || pages[0]?.url || null,
+  })).filter((c) => c.title.length >= 2);
+  if (caseStudies.length === 0) {
+    caseStudies = pages
+      .filter((p) => /portfolio|case|project|work|lab|research|placement|achievement/i.test(`${p.url} ${p.title}`))
+      .slice(0, 5)
+      .map((p) => ({
+        title: cleanMarkdownNoise(p.title || "").split(/[|\-–—]/)[0].trim().slice(0, 120) || "Featured Initiative",
+        summary: cleanMarkdownNoise(p.text || "").slice(0, 260) || null,
+        source_url: p.url,
+      }));
+  }
+
+  let testimonials = byCategory("testimonial").map((f) => ({
+    quote: cleanMarkdownNoise(String(f.evidence_quote || f.fact)).slice(0, 400),
+    author: null as string | null,
+    source_url: f.source_url || pages[0]?.url || null,
+  })).filter((t) => t.quote.length >= 8);
+  if (testimonials.length === 0) {
+    for (const p of pages.slice(0, 10)) {
+      const q = cleanMarkdownNoise(p.text || "").match(/[“"]([^”"]{25,240})[”"]/);
+      if (q?.[1]) {
+        testimonials.push({ quote: q[1].trim(), author: null, source_url: p.url });
+        if (testimonials.length >= 3) break;
+      }
+    }
+  }
+
+  const signalCategories = ["business_signal", "hiring_signal", "technology_signal", "announcement", "social_proof"];
+  let businessSignals = signalCategories
+    .flatMap((c) => byCategory(c))
+    .map((f) => ({
+      signal: cleanMarkdownNoise(String(f.fact)).slice(0, 200),
+      evidence: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 300) : null,
+      source_url: f.source_url || pages[0]?.url || null,
+    }))
+    .filter((s) => s.signal.length >= 3);
+
+  if (businessSignals.length === 0) {
+    const autoSignals: { signal: string; evidence: string | null; source_url: string | null }[] = [];
+    if (/(naac|nba|aicte|ugc|iso\s?\d+)/i.test(combinedCorpusText)) {
+      const m = combinedCorpusText.match(/((?:NAAC|NBA|AICTE|UGC|ISO)[^\n.]{0,90})/i);
+      autoSignals.push({ signal: "Accredited / Recognized Institution", evidence: m?.[1]?.trim() ?? null, source_url: pages[0]?.url ?? null });
+    }
+    if (/(placement|recruit|campus drive|alumni|companies visited)/i.test(combinedCorpusText)) {
+      autoSignals.push({ signal: "Active Placement & Corporate Recruiting Ecosystem", evidence: "Campus placement and industry recruitment programs identified on site", source_url: pages[0]?.url ?? null });
+    }
+    if (/(react|next\.?js|node|python|whatsapp|ai|automation|api|cloud)/i.test(combinedCorpusText)) {
+      autoSignals.push({ signal: "Modern AI & Web Technology Stack", evidence: "Technical capabilities in automation, web platforms, and API integrations", source_url: pages[0]?.url ?? null });
+    }
+    if (socialLinks.length > 0) {
+      autoSignals.push({ signal: `Active across ${socialLinks.length} social / messaging channel(s)`, evidence: socialLinks.map((s) => s.platform).join(", "), source_url: pages[0]?.url ?? null });
+    }
+    businessSignals = autoSignals;
+  }
+
+  const voiceFacts = byCategory("brand_voice").map((f) => cleanMarkdownNoise(String(f.fact)).slice(0, 80)).filter(Boolean);
+  const brandVoice = voiceFacts.length > 0
+    ? voiceFacts
+    : eduSite
+      ? ["Academic & Credible", "Student-Focused", "Innovation-Driven", "Career-Oriented"]
+      : ["Clear & Direct", "Solution-Oriented", "Practical", "Trustworthy"];
+
+  const competitors = byCategory("competitor").map((f) => ({
+    name: cleanItemName(String(f.fact)),
+    website_url: null as string | null,
+    reason: cleanMarkdownNoise(String(f.fact)).slice(0, 300),
+    source_url: f.source_url || pages[0]?.url || null,
+    evidence_quote: f.evidence_quote ? cleanMarkdownNoise(String(f.evidence_quote)).slice(0, 300) : null,
+    evidence_type: "mentioned_on_website" as const,
+    confidence: 0.8,
+  })).filter((c) => c.name.length >= 2);
+
+  const contactInfo = (contact.email || contact.phone || contact.address)
+    ? { email: contact.email, phone: contact.phone, address: contact.address, source_url: contact.contactSourceUrl }
+    : null;
+
+  const valueProposition = cleanMarkdownNoise(
+    String(byCategory("value_proposition")[0]?.fact ?? (tagline && !GENERIC_TITLES.test(tagline) ? tagline : overview))
+  ).slice(0, 500);
+
+  const derivedSocials = [...socialLinks];
+  if (derivedSocials.length === 0) {
+    for (const p of pages.slice(0, 10)) {
+      const matches = (p.text || "").match(/https?:\/\/(?:www\.)?(?:instagram\.com|facebook\.com|linkedin\.com\/(?:company|in)|wa\.me|t\.me|twitter\.com|x\.com|youtube\.com|github\.com)\/[A-Za-z0-9_.\-/]+/gi) ?? [];
+      for (const u of matches) {
+        const cleanU = u.replace(/[),.'"]+$/, "");
+        if (!derivedSocials.some((s) => s.url === cleanU)) {
+          const platform = cleanU.includes("instagram") ? "instagram"
+            : cleanU.includes("facebook") ? "facebook"
+            : cleanU.includes("linkedin") ? "linkedin"
+            : cleanU.includes("wa.me") ? "whatsapp"
+            : cleanU.includes("t.me") ? "telegram"
+            : cleanU.includes("youtube") ? "youtube"
+            : cleanU.includes("github") ? "github" : "twitter";
+          derivedSocials.push({ platform, url: cleanU, source_url: p.url });
+        }
+      }
+    }
+  }
 
   return {
     task: "website_analysis",
     business_name: businessName,
-    tagline: tagline,
-    overview: overview,
+    tagline,
+    overview,
     services: services.slice(0, 20),
     products: products.slice(0, 20),
     target_customers: targetCustomers.slice(0, 10),
     industries: Array.from(new Set(industries)).slice(0, 10),
-    problems_solved: byCategory("problem_solved").map((f) => ({ problem: String(f.fact).slice(0, 300), solution: f.evidence_quote || null, source_url: f.source_url || null, evidence: f.evidence_quote || null })).slice(0, 10),
-    value_proposition: tagline || overview,
-    offers: byCategory("offer").map((f) => ({ name: cleanItemName(String(f.fact)), description: f.evidence_quote || null, source_url: f.source_url || null, evidence: null })).slice(0, 10),
-    pricing: byCategory("pricing").map((f) => ({ item: cleanItemName(String(f.fact)), price: null, source_url: f.source_url || null, evidence: f.evidence_quote || null })).slice(0, 10),
-    locations: Array.from(new Set(byCategory("location").map((f) => String(f.fact).slice(0, 150)))).slice(0, 10),
-    social_profiles: socialLinks.map((s) => ({ platform: s.platform, url: s.url, source_url: s.source_url || null })),
-    case_studies: byCategory("case_study").map((f) => ({ title: cleanItemName(String(f.fact)), summary: f.evidence_quote || null, source_url: f.source_url || null })).slice(0, 10),
-    testimonials: byCategory("testimonial").map((f) => ({ quote: String(f.evidence_quote || f.fact).slice(0, 400), author: null, source_url: f.source_url || null })).slice(0, 10),
+    problems_solved: problemsSolved.slice(0, 10),
+    value_proposition: valueProposition,
+    offers: offers.slice(0, 10),
+    pricing: pricing.slice(0, 10),
+    locations,
+    social_profiles: derivedSocials.map((s) => ({ platform: s.platform, url: s.url, source_url: s.source_url || null })).slice(0, 20),
+    case_studies: caseStudies.slice(0, 10),
+    testimonials: testimonials.slice(0, 10),
     contact_info: contactInfo,
     content_themes: contentThemes.slice(0, 15),
-    business_signals: byCategory("business_signal").map((f) => ({ signal: String(f.fact).slice(0, 200), evidence: f.evidence_quote || null, source_url: f.source_url || null })).slice(0, 10),
+    business_signals: businessSignals.slice(0, 10),
     brand_voice: brandVoice.slice(0, 10),
-    tone: "Professional and authoritative",
+    tone: eduSite ? "Academic, credible, and approachable" : "Clear, practical, and solution-focused",
     competitors: competitors.slice(0, 10),
     suggested_competitors: [],
     confidence: 0.85,
+  };
+}
+
+function mergeAnalysisWithExtracted(
+  primary: Record<string, any>,
+  extracted: Record<string, any>
+): Record<string, any> {
+  const pickStr = (a: unknown, b: unknown, maxLen: number) => {
+    const cleanA = typeof a === "string"
+      ? cleanMarkdownNoise(a).replace(/^(?:the\s+)?(?:business|company|organization|institution)\s+name\s+(?:is|:)\s*/i, "").trim()
+      : "";
+    if (cleanA && !GENERIC_TITLES.test(cleanA)) return cleanA.slice(0, maxLen);
+    const cleanB = typeof b === "string" ? cleanMarkdownNoise(b) : "";
+    return cleanB ? cleanB.slice(0, maxLen) : null;
+  };
+  const pickArr = <T>(a: unknown, b: unknown, max: number): T[] =>
+    Array.isArray(a) && a.length > 0 ? a.slice(0, max) : Array.isArray(b) ? b.slice(0, max) : [];
+
+  const mergedContact = {
+    email: typeof primary.contact_info?.email === "string" ? primary.contact_info.email : extracted.contact_info?.email ?? null,
+    phone: typeof primary.contact_info?.phone === "string" ? primary.contact_info.phone : extracted.contact_info?.phone ?? null,
+    address: typeof primary.contact_info?.address === "string" ? primary.contact_info.address : extracted.contact_info?.address ?? null,
+    source_url: typeof primary.contact_info?.source_url === "string" ? primary.contact_info.source_url : extracted.contact_info?.source_url ?? null,
+  };
+
+  return {
+    task: "website_analysis",
+    business_name: pickStr(primary.business_name, extracted.business_name, 200),
+    tagline: pickStr(primary.tagline, extracted.tagline, 500),
+    overview: pickStr(primary.overview, extracted.overview, 2000),
+    services: pickArr(primary.services, extracted.services, 20),
+    products: pickArr(primary.products, extracted.products, 20),
+    target_customers: pickArr(primary.target_customers, extracted.target_customers, 10),
+    industries: pickArr<string>(primary.industries, extracted.industries, 10).map((s) => String(s).slice(0, 80)),
+    problems_solved: pickArr(primary.problems_solved, extracted.problems_solved, 10),
+    value_proposition: pickStr(primary.value_proposition, extracted.value_proposition, 2000),
+    offers: pickArr(primary.offers, extracted.offers, 10),
+    pricing: pickArr(primary.pricing, extracted.pricing, 10),
+    locations: pickArr(primary.locations, extracted.locations, 10),
+    social_profiles: pickArr(primary.social_profiles, extracted.social_profiles, 20),
+    case_studies: pickArr(primary.case_studies, extracted.case_studies, 10),
+    testimonials: pickArr(primary.testimonials, extracted.testimonials, 10),
+    contact_info: (mergedContact.email || mergedContact.phone || mergedContact.address) ? mergedContact : null,
+    content_themes: pickArr(primary.content_themes, extracted.content_themes, 15),
+    business_signals: pickArr(primary.business_signals, extracted.business_signals, 10),
+    brand_voice: pickArr(primary.brand_voice, extracted.brand_voice, 10),
+    tone: pickStr(primary.tone, extracted.tone, 300),
+    competitors: pickArr(primary.competitors, extracted.competitors, 10),
+    ...(Array.isArray(primary.suggested_competitors) ? { suggested_competitors: primary.suggested_competitors.slice(0, 10) } : {}),
+    confidence: typeof primary.confidence === "number" && primary.confidence >= 0 && primary.confidence <= 1 ? primary.confidence : (extracted.confidence ?? 0.85),
   };
 }
 
@@ -364,18 +715,21 @@ async function analyzeWebsite(
   siteType: string = "business",
   extraInfo: { emails?: string[]; phones?: string[] } = {}
 ): Promise<{ analysis: Record<string, any>; mode: string; partial: boolean }> {
-  const SCAN_TIMEOUT_MS = 45_000;
+  const ANALYSIS_DEADLINE_MS = 65_000;
+  const startedAt = Date.now();
   const chunks = chunkCorpus(pages);
   const allFacts: Record<string, any>[] = [];
 
-  // Parallel-capable chunk fact extraction with per-chunk resilience.
-  // maxAttempts 2 (not 3): free-tier LLM stalls are common; a failed chunk
-  // falls back to deterministic synthesis instead of burning minutes.
   await Promise.all(
     chunks.map(async (chunk) => {
       const factsPrompt = buildWebsiteFactsPrompt(chunk, siteType);
       try {
-        const rawFacts = await provider.completeJson({ ...factsPrompt, timeoutMs: SCAN_TIMEOUT_MS, maxAttempts: 2 });
+        const rawFacts = await provider.completeJson({
+          ...factsPrompt,
+          reasoningEffort: "none",
+          timeoutMs: 25_000,
+          maxAttempts: 1,
+        });
         if (rawFacts && Array.isArray(rawFacts.facts)) {
           allFacts.push(...rawFacts.facts);
         }
@@ -393,28 +747,36 @@ async function analyzeWebsite(
     return true;
   });
 
-  const synthesisPrompt = buildWebsiteSynthesisPrompt(
-    dedupedFacts,
-    socialLinks,
-    siteType
-  );
+  const deterministicAnalysis = synthesizeFromFacts(dedupedFacts, pages, siteType, socialLinks, extraInfo);
+  const remainingMs = ANALYSIS_DEADLINE_MS - (Date.now() - startedAt);
 
-  try {
-    const rawAnalysis = await provider.completeJson({ ...synthesisPrompt, timeoutMs: 60_000, maxAttempts: 2 });
-    const analysisValidation = validateAiOutput(websiteAnalysisSchema, rawAnalysis);
-    if (analysisValidation.success) {
-      return {
-        analysis: analysisValidation.data as Record<string, any>,
-        mode: `multi-stage (${chunks.length} chunks, ${dedupedFacts.length} facts)`,
-        partial: false,
-      };
+  if (remainingMs >= 10_000) {
+    const synthesisPrompt =
+      dedupedFacts.length > 0
+        ? buildWebsiteSynthesisPrompt(dedupedFacts, socialLinks, siteType)
+        : buildWebsiteScanPrompt(pages.slice(0, 6), socialLinks, siteType);
+
+    try {
+      const rawAnalysis = await provider.completeJson({
+        ...synthesisPrompt,
+        reasoningEffort: "none",
+        timeoutMs: Math.min(35_000, remainingMs),
+        maxAttempts: 1,
+      });
+      const merged = mergeAnalysisWithExtracted(rawAnalysis, deterministicAnalysis);
+      const analysisValidation = validateAiOutput(websiteAnalysisSchema, merged);
+      if (analysisValidation.success) {
+        return {
+          analysis: analysisValidation.data as Record<string, any>,
+          mode: `multi-stage (${chunks.length} chunks, ${dedupedFacts.length} facts)`,
+          partial: false,
+        };
+      }
+    } catch (err: any) {
+      console.warn(`[LIB:ai:website-scanner] LLM synthesis call failed: ${err?.message} — using resilient synthesis`);
     }
-  } catch (err: any) {
-    console.warn(`[LIB:ai:website-scanner] LLM synthesis call failed: ${err?.message} — using resilient synthesis`);
   }
 
-  // Resilient synthesis fallback — transforms all extracted facts and crawled content into the complete schema
-  const deterministicAnalysis = synthesizeFromFacts(dedupedFacts, pages, siteType, socialLinks, extraInfo);
   return {
     analysis: deterministicAnalysis,
     mode: `multi-stage (${chunks.length} chunks, ${dedupedFacts.length} facts, resilient)`,

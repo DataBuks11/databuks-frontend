@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isAuthorizedInternalRequest } from "@/lib/auth/internal";
 
 export const maxDuration = 120;
 
@@ -9,17 +10,8 @@ export const maxDuration = 120;
  * Protected by CRON_SECRET.
  */
 export async function GET(request: NextRequest) {
-  // Auth: Vercel Cron sends CRON_SECRET as Bearer token
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization") ?? "";
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  if (!isAuthorizedInternalRequest(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (!cronSecret) {
-    const fallbackKey = process.env.CRAWLER_SERVICE_KEY || process.env.BAILEYS_API_KEY || "dev-key";
-    if (auth !== `Bearer ${fallbackKey}`) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
