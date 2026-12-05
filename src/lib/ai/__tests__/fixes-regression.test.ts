@@ -6,6 +6,11 @@ import { detectSiteType } from "@/lib/ai/website-scanner/scanner";
 import { generateDiscoveryQueries } from "@/lib/discovery/query-generator";
 import { linkedinAdapter } from "@/lib/social/adapters/linkedin";
 import { getCached, setCached, invalidateCache } from "@/lib/cache/client-cache";
+import {
+  deriveOpportunityScoringInputs,
+  computeSubScores,
+  calculateFinalScore,
+} from "@/lib/growth/orchestrator";
 
 describe("regression protections", () => {
   afterEach(() => {
@@ -140,5 +145,65 @@ describe("regression protections", () => {
       if (prevKey === undefined) delete process.env.COMPOSIO_API_KEY;
       else process.env.COMPOSIO_API_KEY = prevKey;
     }
+  });
+
+  it("qualifies in-region local SMBs with HIGH opportunity gaps instead of dropping them on UNKNOWN keywords", () => {
+    const elevated = deriveOpportunityScoringInputs({
+      requirementStatus: "UNKNOWN",
+      urgencyScore: 25,
+      primaryOpportunityStrength: "HIGH",
+      opportunityCount: 2,
+      hasGeoMismatch: false,
+    });
+    expect(elevated.requirementStatus).toBe("STRONGLY_INFERRED");
+    expect(elevated.urgencyScore).toBeGreaterThanOrEqual(65);
+    expect(elevated.evidenceStrengthAvg).toBeGreaterThanOrEqual(80);
+
+    const subScores = computeSubScores({
+      requirementStatus: elevated.requirementStatus,
+      intentScore: elevated.intentScore,
+      urgencyScore: elevated.urgencyScore,
+      relevanceScore: 75,
+      hasPhone: true,
+      hasEmail: false,
+      hasWebsite: false,
+      hasSocialLinks: false,
+      hasAddress: true,
+      evidenceStrengthAvg: elevated.evidenceStrengthAvg,
+      identityConfidence: 65,
+      targetIndustries: ["Healthcare"],
+      detectedIndustry: "Dental Clinic",
+    });
+    const scoring = calculateFinalScore(subScores, []);
+    expect(scoring.quality_gate_status).toBe("QUALIFIED");
+    expect(scoring.final_score).toBeGreaterThanOrEqual(60);
+    expect(scoring.confidence).toBeGreaterThanOrEqual(60);
+
+    // Off-region or zero-opportunity listing stays strictly gated
+    const geoBlocked = deriveOpportunityScoringInputs({
+      requirementStatus: "UNKNOWN",
+      urgencyScore: 25,
+      primaryOpportunityStrength: "HIGH",
+      opportunityCount: 1,
+      hasGeoMismatch: true,
+    });
+    expect(geoBlocked.requirementStatus).toBe("UNKNOWN");
+    const blockedScores = computeSubScores({
+      requirementStatus: geoBlocked.requirementStatus,
+      intentScore: geoBlocked.intentScore,
+      urgencyScore: geoBlocked.urgencyScore,
+      relevanceScore: 50,
+      hasPhone: true,
+      hasEmail: false,
+      hasWebsite: false,
+      hasSocialLinks: false,
+      hasAddress: true,
+      evidenceStrengthAvg: geoBlocked.evidenceStrengthAvg,
+      identityConfidence: 60,
+      targetIndustries: [],
+      detectedIndustry: null,
+    });
+    const blockedResult = calculateFinalScore(blockedScores, []);
+    expect(blockedResult.quality_gate_status).not.toBe("QUALIFIED");
   });
 });

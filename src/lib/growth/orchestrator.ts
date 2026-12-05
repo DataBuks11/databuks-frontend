@@ -496,17 +496,25 @@ export async function runFindLeads(
         }
       }
 
+      const oppSignals = deriveOpportunityScoringInputs({
+        requirementStatus: reqAnalysis.status,
+        urgencyScore: urgAnalysis.score,
+        primaryOpportunityStrength: primaryOpp?.strength ?? null,
+        opportunityCount: opportunities.length,
+        hasGeoMismatch: !!geoMismatch,
+      });
+
       // Sub-scores (deterministic)
       const subScores = computeSubScores({
-        requirementStatus: reqAnalysis.status,
-        intentScore: 50,
-        urgencyScore: urgAnalysis.score,
+        requirementStatus: oppSignals.requirementStatus,
+        intentScore: oppSignals.intentScore,
+        urgencyScore: oppSignals.urgencyScore,
         relevanceScore: Math.round(relevanceScore),
         hasPhone, hasEmail,
         hasWebsite: !!primary.websiteUrl,
         hasSocialLinks: Object.keys(socialLinks).length > 0,
         hasAddress: !!addressText,
-        evidenceStrengthAvg: 50,
+        evidenceStrengthAvg: oppSignals.evidenceStrengthAvg,
         identityConfidence: group.identity_confidence * 100,
         targetIndustries,
         detectedIndustry,
@@ -680,7 +688,7 @@ export async function runFindLeads(
         relevance_score: subScores.icp_fit,
         intent_score: subScores.requirement_fit,
         lead_score: scoring.final_score,
-        urgency_score: urgAnalysis.score,
+        urgency_score: subScores.urgency,
         confidence: Math.round(scoring.confidence) / 100,
         evidence: {
           canonical_business_id: bizId,
@@ -776,7 +784,51 @@ export async function runFindLeads(
   }
 }
 
-function computeSubScores(input: {
+/**
+ * Elevates discovery scoring inputs when deterministic opportunity detection
+ * finds concrete service gaps (e.g. missing website, WhatsApp, or booking flow)
+ * on an in-region SMB listing that lacks explicit hiring/RFP text.
+ */
+export function deriveOpportunityScoringInputs(input: {
+  requirementStatus: string;
+  urgencyScore: number;
+  primaryOpportunityStrength: "HIGH" | "MEDIUM" | "LOW" | null;
+  opportunityCount: number;
+  hasGeoMismatch: boolean;
+}): {
+  requirementStatus: string;
+  urgencyScore: number;
+  evidenceStrengthAvg: number;
+  intentScore: number;
+} {
+  let requirementStatus = input.requirementStatus;
+  let urgencyScore = input.urgencyScore;
+  let evidenceStrengthAvg = input.opportunityCount > 0 ? 60 : 45;
+  let intentScore = input.opportunityCount > 0 ? 60 : 45;
+
+  if (!input.hasGeoMismatch && requirementStatus !== "CONFLICTING") {
+    const extraOpps = Math.max(0, input.opportunityCount - 1);
+    if (input.primaryOpportunityStrength === "HIGH") {
+      if (requirementStatus === "UNKNOWN" || requirementStatus === "WEAKLY_INFERRED") {
+        requirementStatus = "STRONGLY_INFERRED";
+      }
+      urgencyScore = Math.max(urgencyScore, 65);
+      evidenceStrengthAvg = Math.min(95, 75 + Math.min(2, extraOpps) * 10);
+      intentScore = 75;
+    } else if (input.primaryOpportunityStrength === "MEDIUM") {
+      if (requirementStatus === "UNKNOWN") {
+        requirementStatus = "WEAKLY_INFERRED";
+      }
+      urgencyScore = Math.max(urgencyScore, 50);
+      evidenceStrengthAvg = Math.min(85, 65 + Math.min(2, extraOpps) * 5);
+      intentScore = 65;
+    }
+  }
+
+  return { requirementStatus, urgencyScore, evidenceStrengthAvg, intentScore };
+}
+
+export function computeSubScores(input: {
   requirementStatus: string;
   intentScore: number;
   urgencyScore: number;
@@ -808,6 +860,7 @@ function computeSubScores(input: {
   if (input.hasEmail) contactability += 25;
   if (input.hasWebsite) contactability += 20;
   if (input.hasSocialLinks) contactability += 15;
+  if (input.hasAddress) contactability += 15;
 
   return {
     icp_fit: Math.min(100, Math.round(icpFit)),
@@ -820,7 +873,7 @@ function computeSubScores(input: {
   };
 }
 
-function calculateFinalScore(subScores: ReturnType<typeof computeSubScores>, penalties: any[]): {
+export function calculateFinalScore(subScores: ReturnType<typeof computeSubScores>, penalties: any[]): {
   final_score: number;
   confidence: number;
   quality_gate_status: string;

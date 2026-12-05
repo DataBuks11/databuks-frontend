@@ -1110,11 +1110,16 @@ export default function WebsiteIntelligencePage() {
                         <TableHead>Name</TableHead>
                         <TableHead>Website</TableHead>
                         <TableHead>Strengths</TableHead>
-                        <TableHead>Weaknesses</TableHead>
+                        <TableHead>Evidence &amp; Notes</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {view.competitors.map((competitor, i) => (
+                      {view.competitors.map((competitor, i) => {
+                        const isSuggested = Boolean((competitor as { suggested?: boolean }).suggested);
+                        const compHref = competitor.url
+                          ? (/^https?:\/\//i.test(competitor.url) ? competitor.url : `https://${competitor.url}`)
+                          : "";
+                        return (
                         <motion.tr
                           key={competitor.name}
                           initial={{ opacity: 0, x: -10 }}
@@ -1125,7 +1130,7 @@ export default function WebsiteIntelligencePage() {
                           <TableCell className="font-medium text-white">
                             <div className="flex items-center gap-2">
                               {competitor.name}
-                              {(competitor as { suggested?: boolean }).suggested && (
+                              {isSuggested && (
                                 <Badge variant="info" className="text-[10px]">
                                   Suggested
                                 </Badge>
@@ -1133,15 +1138,19 @@ export default function WebsiteIntelligencePage() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <a
-                              href={competitor.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 transition-colors"
-                            >
-                              {competitor.url.replace("https://", "")}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
+                            {compHref ? (
+                              <a
+                                href={compHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 transition-colors"
+                              >
+                                {competitor.url.replace(/^https?:\/\//i, "")}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : (
+                              <span className="text-xs text-white/30">—</span>
+                            )}
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
@@ -1161,7 +1170,11 @@ export default function WebsiteIntelligencePage() {
                               {competitor.weaknesses.map((w) => (
                                 <Badge
                                   key={w}
-                                  variant="destructive"
+                                  variant={
+                                    isSuggested
+                                      ? (/confidence/i.test(w) ? "secondary" : "info")
+                                      : "secondary"
+                                  }
                                   className="text-[10px]"
                                 >
                                   {w}
@@ -1170,7 +1183,8 @@ export default function WebsiteIntelligencePage() {
                             </div>
                           </TableCell>
                         </motion.tr>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
